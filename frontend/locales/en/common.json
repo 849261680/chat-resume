@@ -5,7 +5,7 @@
   "nav": {
     "resumes": "Resumes",
     "interviews": "Interviews",
-    "pricing": "Upgrade",
+    "pricing": "Plans and benefits",
     "settings": "Settings",
     "logout": "Log out",
     "login": "Log in",
@@ -45,6 +45,7 @@
   "errors": {
     "network": "Request failed. Check your connection and try again.",
     "expiredAuth": "Your session has expired. Please log in again.",
+    "planRetry": "Could not load plan. Retry",
     "activeSubscriptionRequired": "This feature requires Plus. Upgrade to continue."
   },
   "landing": {

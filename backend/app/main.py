@@ -10,8 +10,8 @@ import importlib
 import logging
 import os
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
@@ -65,6 +65,7 @@ from sqlalchemy.orm import Session
 from app.entrypoints.http.deps import authenticate_token_with_db
 from app.entrypoints.http.router import api_router
 from app.infra.config import settings
+from app.services.llm.usage import request_feature, usage_scope
 from app.infra.database import SessionLocal, get_db
 from app.infra.db_request_logging import (
     get_request_metrics,
@@ -88,7 +89,31 @@ def _truncate_log_value(value: str | None, limit: int = 240) -> str:
     return f"{normalized[:limit]}..."
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """启动时清理超时会话，关闭时等待本次运行的扫描任务退出。"""
+    from app.runtime.session_sweeper import sweep_timed_out_sessions
+
+    timeout = settings.AGENT_SESSION_CONFIRMATION_TIMEOUT_SECONDS
+    try:
+        count = await sweep_timed_out_sessions(SessionLocal, timeout)
+        if count:
+            logger.info("session_sweeper.startup", extra={"cleaned": count})
+    except Exception:
+        logger.exception("session_sweeper.startup.error")
+
+    task = asyncio.create_task(_sweeper_loop(timeout))
+    try:
+        logger.info("app.ready")
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     openapi_url=f"{settings.API_STR}/openapi.json",
@@ -239,6 +264,7 @@ async def authenticate_protected_api_requests(request: Request, call_next):
         token = _extract_request_token(request)
         with _auth_db_session() as db:
             claims, current_user = authenticate_token_with_db(token, db)
+            usage_engine = db.get_bind().engine
         request.state.current_user_claims = claims
         request.state.current_user = current_user
     except HTTPException as exc:
@@ -248,7 +274,8 @@ async def authenticate_protected_api_requests(request: Request, call_next):
             headers=exc.headers,
         )
 
-    return await call_next(request)
+    with usage_scope(usage_engine, current_user["id"], request_feature(path)):
+        return await call_next(request)
 
 
 # 添加中间件来记录请求
@@ -398,7 +425,6 @@ async def test_endpoint():
     return {"message": "API is working", "cors": "enabled"}
 
 
-_sweeper_task: asyncio.Task | None = None
 _SWEEPER_INTERVAL_SECONDS = 60
 
 
@@ -414,37 +440,3 @@ async def _sweeper_loop(timeout_seconds: int) -> None:
                 logger.info("session_sweeper.periodic", extra={"cleaned": count})
         except Exception:
             logger.exception("session_sweeper.periodic.error")
-
-
-@app.on_event("startup")
-async def log_application_ready():
-    """用于处理日志应用就绪状态。"""
-    logger.info("app.ready")
-
-
-@app.on_event("startup")
-async def startup_session_sweeper():
-    """用于启动时清理残留 paused session 并启动后台定时扫描任务。"""
-    global _sweeper_task
-    from app.runtime.session_sweeper import sweep_timed_out_sessions
-
-    timeout = settings.AGENT_SESSION_CONFIRMATION_TIMEOUT_SECONDS
-    try:
-        count = await sweep_timed_out_sessions(SessionLocal, timeout)
-        if count:
-            logger.info("session_sweeper.startup", extra={"cleaned": count})
-    except Exception:
-        logger.exception("session_sweeper.startup.error")
-
-    _sweeper_task = asyncio.create_task(_sweeper_loop(timeout))
-
-
-@app.on_event("shutdown")
-async def shutdown_session_sweeper():
-    """用于关闭时取消后台扫描任务。"""
-    global _sweeper_task
-    if _sweeper_task is not None:
-        _sweeper_task.cancel()
-
-
-# 移除手动OPTIONS处理，让CORS中间件自动处理

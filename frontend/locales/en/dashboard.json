@@ -12,11 +12,7 @@
       },
       "plus": {
         "tagline": "Unlock more optimization",
-        "features": ["More AI chat quota", "JD match analysis", "Interview Q&A drills", "More export styles"]
-      },
-      "pro": {
-        "tagline": "Get the full job-search workflow",
-        "features": ["Deep resume optimization", "Mock interviews and reviews", "Advanced model capability", "Early access to new features"]
+        "features": ["Everything in Free", "Unlimited resumes", "Unlimited mock interviews", "Extract job descriptions from images"]
       }
     }
   },
@@ -25,6 +21,13 @@
     "subtitle": "Manage your profile information",
     "profileTitle": "Profile",
     "profileSubtitle": "Update identity information used in resumes and interview records.",
+    "subscription": {
+      "ACTIVE": "Subscription active",
+      "APPROVAL_PENDING": "Awaiting PayPal approval",
+      "CANCELLED": "Subscription cancelled",
+      "SUSPENDED": "Subscription suspended",
+      "EXPIRED": "Subscription expired"
+    },
     "billingTitle": "Plan and billing",
     "back": "Back",
     "choosePlan": "Choose plan",
@@ -32,7 +35,7 @@
     "switchTo": "Switch to {plan}",
     "backToPlans": "Back to plans",
     "confirmSubscription": "Confirm subscription",
-    "checkoutDescription": "The Plus monthly plan unlocks more AI chat quota, JD match analysis, and interview practice.",
+    "checkoutDescription": "Plus includes unlimited resumes, unlimited mock interviews and job description image recognition.",
     "subtotal": "Subtotal",
     "total": "Total due",
     "contact": "Contact information",

@@ -5,7 +5,7 @@
   "nav": {
     "resumes": "简历中心",
     "interviews": "面试中心",
-    "pricing": "升级套餐",
+    "pricing": "套餐与权益",
     "settings": "设置",
     "logout": "退出登录",
     "login": "登录",
@@ -45,6 +45,7 @@
   "errors": {
     "network": "请求失败，请检查网络后重试",
     "expiredAuth": "认证已过期，请重新登录",
+    "planRetry": "套餐查询失败，点击重试",
     "activeSubscriptionRequired": "该功能需要 Plus 套餐，升级后即可使用。"
   },
   "landing": {

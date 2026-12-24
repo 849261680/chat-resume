@@ -14,6 +14,7 @@ import json
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -978,6 +979,55 @@ class TestAuthenticationMiddleware:
 
 
 class TestBilling:
+    def test_entitlements_are_scoped_and_keep_existing_resumes(self, client):
+        """免费超额仍能访问原有数据，升级后不限量，其他用户独立计数。"""
+        path = "/api/billing/entitlements"
+        assert client.get(path).status_code == 401
+        email = "limits@example.com"
+        _register(client, email)
+        headers = _auth_headers(_login(client, email))
+        for index in range(4):
+            response = client.post("/api/resumes/", headers=headers, json={
+                "title": str(index), "content": _empty_resume_content(),
+            })
+            assert response.status_code == 200
+        free = client.get(path, headers=headers).json()
+        assert free["plan"] == "free"
+        assert free["entitlements"]["resumes"] == {"used": 4, "limit": 3, "remaining": 0}
+        assert free["entitlements"]["jd_ocr"] is False
+        assert free["entitlements"]["pdf_export"] is True
+        assert free["entitlements"]["monthly_interviews"]["limit"] == 3
+        _grant_active_subscription(email)
+        plus = client.get(path, headers=headers).json()
+        assert plus["plan"] == "plus"
+        assert plus["entitlements"]["resumes"] == {"used": 4, "limit": None, "remaining": None}
+        assert plus["entitlements"]["jd_ocr"] is True
+        _register(client, "other@example.com")
+        other = _auth_headers(_login(client, "other@example.com"))
+        assert client.get(path, headers=other).json()["entitlements"]["resumes"]["used"] == 0
+
+    def test_monthly_interviews_count_only_this_month_completed(self, client):
+        """排除之前月份和本月放弃的场次。"""
+        email = "monthly@example.com"
+        _register(client, email)
+        headers = _auth_headers(_login(client, email))
+        resume = client.post("/api/resumes/", headers=headers, json={
+            "title": "sample", "content": _empty_resume_content(),
+        }).json()
+        now = datetime.now(timezone.utc)
+        previous = now.replace(day=1) - timedelta(days=1)
+        with _TestingSession() as db:
+            user = db.query(User).filter(User.email == email).one()
+            for status, end in [("completed", previous), ("abandoned", now), ("completed", now)]:
+                db.add(InterviewSession(
+                    user_id=user.id, resume_id=resume["id"], status=status, ended_at=end,
+                ))
+            db.commit()
+        result = client.get("/api/billing/entitlements", headers=headers).json()
+        assert result["entitlements"]["monthly_interviews"] == {
+            "used": 1, "limit": 3, "remaining": 2,
+        }
+
     def test_create_paypal_subscription_requires_login(self, client):
         """用于验证createPayPal订阅requireslogin。"""
         resp = _anonymous_client().post("/api/billing/paypal/subscriptions", json={})
@@ -1769,6 +1819,7 @@ class TestBilling:
             "is_active": False,
         }
         assert status_resp.json() == cancel_resp.json()
+        assert client.get("/api/billing/entitlements", headers=headers).json()["plan"] == "free"
 
     def test_paypal_subscription_cancelled_webhook_deactivates_billing_status(
         self, client, monkeypatch

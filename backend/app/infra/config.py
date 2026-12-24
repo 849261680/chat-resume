@@ -26,6 +26,9 @@ class Settings(BaseSettings):
         os.getenv("NODE_ENV", os.getenv("RAILWAY_ENVIRONMENT_NAME", "development")),
     )
 
+    # 每百万 token 的美元费率，未核价时保持空映射。
+    AI_PRICING_JSON: str = "{}"
+
     # Logging
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     LOG_FORMAT: str = os.getenv(

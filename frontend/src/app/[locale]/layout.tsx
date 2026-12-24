@@ -1,6 +1,6 @@
 // 用于提供 app/[locale]/layout.tsx 模块。
 import type { Metadata, Viewport } from 'next'
-import { Inter } from 'next/font/google'
+import '@fontsource-variable/inter'
 import { hasLocale } from 'next-intl'
 import { NextIntlClientProvider } from 'next-intl'
 import { notFound } from 'next/navigation'
@@ -8,12 +8,6 @@ import Providers from '../providers'
 import { routing, type AppLocale } from '@/i18n/routing'
 import '../globals.css'
 import '../../styles/markdown.css'
-
-const inter = Inter({
-  subsets: ['latin'],
-  fallback: ['system-ui', 'arial'],
-  display: 'swap',
-})
 
 export const metadata: Metadata = {
   title: 'Chat Resume',
@@ -69,7 +63,7 @@ async function LocaleRootLayout({
       data-scroll-behavior="smooth"
       suppressHydrationWarning
     >
-      <body className={inter.className}>
+      <body className="app-font">
         <NextIntlClientProvider>
           <Providers>{children}</Providers>
         </NextIntlClientProvider>

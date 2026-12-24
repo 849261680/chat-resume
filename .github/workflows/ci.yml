@@ -52,7 +52,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: frontend/.nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -64,5 +64,39 @@ jobs:
 
       - name: Build
         env:
-          NEXT_PUBLIC_API_URL: http://localhost:8000
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:18080
         run: npm run build
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Test landing page and locale routing
+        run: |
+          ./node_modules/.bin/next start --hostname 127.0.0.1 --port 3000 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3000/en -o /dev/null
+          BASE_URL=http://127.0.0.1:3000 npm run e2e -- landing-no-js.spec.ts i18n.spec.ts
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install API and PDF export dependencies
+        working-directory: backend
+        run: |
+          uv python install 3.11
+          uv sync --extra dev
+          uv run python -m playwright install --only-shell chromium
+
+      - name: Check resume upload, persistence, preview and PDF export
+        run: bash e2e/resume/run.sh
+
+      - name: Keep browser evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure
+          path: frontend/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

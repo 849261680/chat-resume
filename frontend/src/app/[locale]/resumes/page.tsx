@@ -5,11 +5,12 @@ import { motion } from 'framer-motion'
 import { useEffect, useState, useRef } from 'react'
 import { useAuth } from '@/lib/auth'
 import { useRouter } from '@/i18n/navigation'
-import { billingApi, resumeApi, type BillingStatus, type ResumeContent } from '@/lib/api'
+import { resumeApi, type ResumeContent } from '@/lib/api'
 import { formatApiErrorMessage } from '@/lib/apiErrors'
 import { buildModuleConfig, deserializeLayoutConfig } from '@/lib/resumeLayoutConfig'
 import toast from 'react-hot-toast'
 import { Link } from '@/i18n/navigation'
+import { useEntitlements } from '@/hooks/useEntitlements'
 import MainNavigation from '@/components/layout/MainNavigation'
 import PaginatedResumePreview from '@/components/preview/PaginatedResumePreview'
 import { useTranslations } from 'next-intl'
@@ -21,7 +22,6 @@ import {
   DocumentTextIcon,
   ClockIcon,
   EllipsisVerticalIcon,
-  LockClosedIcon,
   MagnifyingGlassIcon,
   PlusIcon,
   ClipboardDocumentListIcon,
@@ -42,7 +42,6 @@ interface Resume {
 
 const UPLOAD_JOB_POLL_INTERVAL_MS = 1500
 const UPLOAD_JOB_TIMEOUT_MS = 120000
-const FREE_RESUME_LIMIT = 3
 const LIST_BLUE = '#2563eb'
 const LIST_BLUE_HOVER = '#1d4ed8'
 const LIST_BLUE_BG = '#eff6ff'
@@ -292,11 +291,11 @@ function getVisibleResumes(
 // 简历中心主页，展示用户所有简历
 export default function ResumesPage() {
   const { isAuthenticated, isLoading } = useAuth()
+  const { plan, entitlements, failed, retry } = useEntitlements()
   const router = useRouter()
   const [mounted, setMounted] = useState(false)
   const [uploadLoading, setUploadLoading] = useState(false)
   const [resumes, setResumes] = useState<Resume[]>([])
-  const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null)
   const [resumesLoading, setResumesLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [resumeSearchQuery, setResumeSearchQuery] = useState('')
@@ -313,9 +312,7 @@ export default function ResumesPage() {
   const duplicateResumeDoneCopy = readOptionalTranslation(t, 'duplicateResumeDone', '已创建一份相同简历')
   const duplicateResumeFailedCopy = readOptionalTranslation(t, 'duplicateResumeFailed', '复制简历失败，请重试')
   const filteredResumes = getVisibleResumes(resumes, resumeSearchQuery, resumeStatusFilter, resumeSortOrder)
-  const hasUnlimitedResumes = billingStatus?.is_active === true
-  const visibleResumes = hasUnlimitedResumes ? filteredResumes : filteredResumes.slice(0, FREE_RESUME_LIMIT)
-  const hiddenResumeCount = hasUnlimitedResumes ? 0 : Math.max(filteredResumes.length - FREE_RESUME_LIMIT, 0)
+  const allowance = entitlements?.resumes
 
   useEffect(() => { setMounted(true) }, [])
 
@@ -328,12 +325,7 @@ export default function ResumesPage() {
     if (!isAuthenticated) return
     try {
       setResumesLoading(true)
-      const [data, status] = await Promise.all([
-        resumeApi.getResumes(),
-        billingApi.getStatus().catch(() => null),
-      ])
-      setResumes(data)
-      setBillingStatus(status)
+      setResumes(await resumeApi.getResumes())
     } catch {
       toast.error(t('fetchError'))
     } finally {
@@ -475,7 +467,7 @@ export default function ResumesPage() {
         onChange={handleFileUpload}
         className="hidden"
       />
-      <MainNavigation />
+      <MainNavigation plan={plan} />
       <div className="flex min-h-[calc(100vh-56px)]">
         <aside
           className="hidden w-[220px] shrink-0 border-r bg-white px-3 py-5 md:flex md:flex-col"
@@ -503,17 +495,20 @@ export default function ResumesPage() {
             </div>
           </div>
 
-          <div className="mt-auto rounded-xl border p-3.5" style={{ borderColor: LIST_BORDER, backgroundColor: '#f9fafb' }}>
-            <p className="text-[13px] font-medium" style={{ color: LIST_TEXT }}>{t('upgradeTitle')}</p>
-            <p className="mt-1 text-xs leading-5" style={{ color: LIST_MUTED }}>{t('upgradeDescription')}</p>
-            <Link
-              href="/pricing"
-              className="mt-2.5 inline-flex h-8 w-full items-center justify-center rounded-lg text-xs font-medium text-white"
-              style={{ backgroundColor: LIST_BLUE }}
-            >
-              {t('upgradeAction')}
-            </Link>
-          </div>
+          {plan === 'free' && (
+            <div className="mt-auto rounded-xl border p-3.5" style={{ borderColor: LIST_BORDER, backgroundColor: '#f9fafb' }}>
+              <p className="text-[13px] font-medium" style={{ color: LIST_TEXT }}>{t('upgradeTitle')}</p>
+              <p className="mt-1 text-xs leading-5" style={{ color: LIST_MUTED }}>{t('upgradeDescription')}</p>
+              <Link
+                href="/pricing"
+                className="mt-2.5 inline-flex h-8 w-full items-center justify-center rounded-lg text-xs font-medium text-white"
+                style={{ backgroundColor: LIST_BLUE }}
+              >
+                {t('upgradeAction')}
+              </Link>
+            </div>
+          )}
+          {failed && <button type="button" className="mt-auto text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
         </aside>
 
       <main className="flex-1 overflow-y-auto px-8 py-7" style={{ backgroundColor: '#f9fafb' }}>
@@ -545,7 +540,7 @@ export default function ResumesPage() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={uploadLoading}
+                disabled={uploadLoading || creating}
                 aria-label={t('upload')}
                 className="group flex min-h-[240px] flex-col rounded-2xl border bg-white p-7 text-left transition-all disabled:opacity-50"
                 style={{ borderColor: 'rgba(91,97,110,0.2)' }}
@@ -574,7 +569,7 @@ export default function ResumesPage() {
               <button
                 type="button"
                 onClick={handleConfirmCreate}
-                disabled={creating}
+                disabled={creating || uploadLoading}
                 aria-label={t('create')}
                 className="group flex min-h-[240px] flex-col rounded-2xl border bg-white p-7 text-left transition-all disabled:opacity-50"
                 style={{ borderColor: 'rgba(91,97,110,0.2)' }}
@@ -617,33 +612,42 @@ export default function ResumesPage() {
           </motion.div>
         ) : (
           <div>
-            <div className="mb-6 flex items-center justify-between gap-4">
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h1 className="text-xl font-medium" style={{ color: LIST_TEXT }}>
                   {t('listTitle')}
                 </h1>
                 <p className="mt-0.5 text-[13px]" style={{ color: LIST_FAINT }}>
-                  {hasUnlimitedResumes
+                  {allowance && (allowance.limit === null
                     ? t('listSummaryPlus', { total: resumes.length })
-                    : t('listSummary', {
-                        total: resumes.length,
-                        limit: FREE_RESUME_LIMIT,
-                        used: resumes.length,
-                      })}
+                    : t('listSummary', { total: resumes.length, limit: allowance.limit }))}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleConfirmCreate}
-                disabled={creating}
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-4 text-[13px] font-medium text-white transition-colors disabled:opacity-50"
-                style={{ backgroundColor: LIST_BLUE }}
-                onMouseEnter={event => { if (!creating) event.currentTarget.style.backgroundColor = LIST_BLUE_HOVER }}
-                onMouseLeave={event => { event.currentTarget.style.backgroundColor = LIST_BLUE }}
-              >
-                <PlusIcon className="h-4 w-4" />
-                <span>{creating ? t('creating') : t('create')}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadLoading || creating}
+                  aria-busy={uploadLoading}
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-current bg-white px-4 text-[13px] font-medium transition-colors hover:bg-blue-50 disabled:opacity-50"
+                  style={{ color: LIST_BLUE }}
+                >
+                  <ArrowUpTrayIcon className="h-4 w-4" />
+                  <span>{t('upload')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmCreate}
+                  disabled={creating || uploadLoading}
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-4 text-[13px] font-medium text-white transition-colors disabled:opacity-50"
+                  style={{ backgroundColor: LIST_BLUE }}
+                  onMouseEnter={event => { if (!creating) event.currentTarget.style.backgroundColor = LIST_BLUE_HOVER }}
+                  onMouseLeave={event => { event.currentTarget.style.backgroundColor = LIST_BLUE }}
+                >
+                  <PlusIcon className="h-4 w-4" />
+                  <span>{creating ? t('creating') : t('create')}</span>
+                </button>
+              </div>
             </div>
 
             <div className="mb-5 flex flex-col gap-2 lg:flex-row lg:items-center">
@@ -689,7 +693,7 @@ export default function ResumesPage() {
             </div>
 
             <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
-              {visibleResumes.map((resume, index) => {
+              {filteredResumes.map((resume, index) => {
                 const status = getResumeCardStatus(resume, t)
                 return (
                   <motion.div
@@ -805,27 +809,10 @@ export default function ResumesPage() {
                 )
               })}
 
-              {hiddenResumeCount > 0 && (
-                <div className="relative min-h-[280px] overflow-hidden rounded-2xl border bg-white opacity-60" style={{ borderColor: LIST_BORDER }}>
-                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 px-5 text-center" style={{ backgroundColor: 'rgba(249,250,251,0.85)' }}>
-                    <LockClosedIcon className="h-5 w-5" style={{ color: LIST_FAINT }} />
-                    <p className="text-[13px] font-medium" style={{ color: LIST_MUTED }}>{t('freeLimitReached')}</p>
-                    <p className="text-xs leading-5" style={{ color: LIST_FAINT }}>{t('upgradeToSaveMore')}</p>
-                    <Link href="/pricing" className="mt-1 inline-flex h-8 items-center justify-center rounded-lg px-4 text-xs font-medium text-white" style={{ backgroundColor: LIST_BLUE }}>
-                      {t('upgradeProAction')}
-                    </Link>
-                  </div>
-                  <ResumeCardPreview resume={filteredResumes[FREE_RESUME_LIMIT]} status={getResumeCardStatus(filteredResumes[FREE_RESUME_LIMIT], t)} t={t} />
-                  <div className="px-4 py-3.5">
-                    <ResumeCardTitleBlock resume={filteredResumes[FREE_RESUME_LIMIT]} t={t} />
-                  </div>
-                </div>
-              )}
-
               <button
                 type="button"
                 onClick={handleConfirmCreate}
-                disabled={creating}
+                disabled={creating || uploadLoading}
                 className="flex min-h-[280px] flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed bg-transparent px-5 text-center transition-colors disabled:opacity-50"
                 style={{ borderColor: LIST_BORDER }}
                 onMouseEnter={event => {

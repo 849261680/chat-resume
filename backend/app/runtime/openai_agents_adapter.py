@@ -8,6 +8,8 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any, cast
 
+from openai import AsyncOpenAI, DEFAULT_TIMEOUT, DEFAULT_CONNECTION_LIMITS
+from app.services.llm.usage import model_client
 from agents import Agent as OpenAIAgent
 from agents import FunctionTool, ModelSettings, RunConfig, Runner, ToolsToFinalOutputResult
 from agents.items import TResponseInputItem, ToolApprovalItem
@@ -120,6 +122,7 @@ class OpenAIAgentsStreamAdapter:
     def __init__(self, sdk_model: OpenAIAgentsModel | None = None):
         """用于保存测试可注入的 SDK model。"""
         self.sdk_model = sdk_model
+        self.client: AsyncOpenAI | None = None
 
     async def __call__(
         self,
@@ -221,6 +224,7 @@ class OpenAIAgentsStreamAdapter:
             temperature=options.temperature,
             max_tokens=options.max_tokens,
             parallel_tool_calls=False,
+            include_usage=True,
             extra_body=deepseek_extra_body(model),
         )
 
@@ -234,19 +238,22 @@ class OpenAIAgentsStreamAdapter:
         """用于按 provider 创建基础 SDK RunConfig。"""
         if self.sdk_model is not None:
             return RunConfig(tracing_disabled=True)
-        if model.provider == OPENAI_AGENTS_PROVIDER_DEEPSEEK:
-            return RunConfig(
-                model=model.id,
-                model_provider=OpenAIProvider(
-                    api_key=options.api_key,
-                    base_url=settings.DEEPSEEK_API_BASE,
-                    use_responses=False,
-                ),
-                tracing_disabled=True,
-            )
-        if options.api_key:
-            return RunConfig(model=model.id, model_provider=OpenAIProvider(api_key=options.api_key))
-        return RunConfig(model=model.id)
+        deepseek = model.provider == OPENAI_AGENTS_PROVIDER_DEEPSEEK
+        if not deepseek and not options.api_key:
+            return RunConfig(model=model.id)
+        self.client = AsyncOpenAI(
+            api_key=options.api_key,
+            base_url=settings.DEEPSEEK_API_BASE if deepseek else None,
+            http_client=model_client(
+                "deepseek" if deepseek else "openai", model.id,
+                timeout=DEFAULT_TIMEOUT, limits=DEFAULT_CONNECTION_LIMITS, follow_redirects=True,
+            ),
+        )
+        return RunConfig(
+            model=model.id,
+            model_provider=OpenAIProvider(openai_client=self.client, use_responses=not deepseek),
+            tracing_disabled=deepseek,
+        )
 
     @staticmethod
     def apply_eval_trace_config(config: RunConfig) -> None:
@@ -484,6 +491,8 @@ class OpenAIAgentsStreamBridge:
             raise
         finally:
             await self.queue.put(self._DONE)
+            if self.adapter.client is not None:
+                await self.adapter.client.close()
 
     async def run_until_final(self) -> AssistantMessage:
         """用于按 SDK 官方 RunState 模式处理 streaming approval/resume。"""

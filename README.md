@@ -158,7 +158,7 @@ eval/                          # Agent eval 脚本和用例
 要求：
 
 - Python 3.11+
-- Node.js 18+
+- Node.js 24 LTS（与 frontend/.nvmrc 和 CI 一致）
 - uv
 - npm
 
@@ -217,6 +217,38 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
 并填写 `DEEPSEEK_API_KEY`。该分支使用 OpenAI-compatible Chat Completions，
 默认用 `DEEPSEEK_THINKING_TYPE=disabled` 避免工具确认后的 reasoning_content 回放错误。
 
+当 `OPENAI_AGENTS_PROVIDER=deepseek` 时，上传简历的文本解析默认复用 DeepSeek 的密钥、地址与模型。
+可用 `DEEPSEEK_RESUME_PARSER_MODEL` 单独指定解析模型。其他情况下默认沿用 OpenRouter。
+设置 `RESUME_PARSER_PROVIDER=openrouter` 或 `deepseek` 可独立选择解析服务。
+解析失败时仅在本地提取基本信息，不向另一家服务转发简历。旧简历需重新上传。
+
+### AI 用量与成本观测
+
+在 `backend` 执行 `uv run alembic upgrade head` 并重启后端。只统计新发生的、已登录用户的模型 HTTP 请求。
+此功能不扣减权益。每次重试、每个 Agent 模型轮次单独一行，同一 HTTP 业务请求用服务器生成的
+`request_id` 关联。简历解析、Agent、语义评审、JD 图片识别、面试和面试报告按调用入口归类。
+Agent 内完成的 JD 匹配和改写计入 `resume_agent`，纯规则计算不产生模型流水。语音、数字人及非模型服务费用不在此表内。
+
+在后端使用只读报表，默认查询 UTC 当日。将 DATABASE_URL 指向目标数据库。不同功能或模型分组内的独立请求数不可直接相加。
+
+```bash
+uv run python -m scripts.ai_usage_report
+uv run python -m scripts.ai_usage_report --day 2026-01-01 --user-id 42 --by-request
+```
+
+`AI_PRICING_JSON` 默认为 `{}`。按供应商小写名称和请求的模型 ID 精确配置美元/百万 token 费率。
+以下仅为虚构示例，部署时按经核实的价格和生效日期填写，每次调整更换版本号并重启。
+
+```dotenv
+AI_PRICING_JSON='{"provider/example-model":{"version":"sample-v1","input":"2","cached":"0.5","output":"3"}}'
+```
+
+计价时从输入中扣除缓存命中量，再按缓存价单独计算。省略 cached 表示命中与普通输入同价。
+如果缺少费率、用量或分档计价所需的命中量，成本为 null。`known_cost_usd` 只包含可估算部分，
+务必同时检查 `unknown_cost_attempts`。单次估算和价格版本在写入时固定，修改费率不会重算历史。
+状态反映模型 HTTP 调用，不能代表最终业务成功或供应商账单。流式连接未收到终止事件时记为 incomplete。
+写入失败记录 `ai_usage.write_failed`，不阻塞正常功能的返回结果。流水不含提示词、简历正文、响应正文、密钥或异常内容。
+
 ### Agent 评估
 
 Resume Agent 评估保留本地 `eval/` 跑法，同时输出 OpenAI Agents SDK 标准兼容产物：
@@ -273,6 +305,25 @@ npm run build
 # E2E
 npm run e2e
 ```
+
+### 简历导入业务回归
+
+安装前后端依赖后，从仓库根目录执行。前后端各自的 Playwright 可能使用不同版本的 Chromium。
+
+```bash
+(cd backend && uv run python -m playwright install --only-shell chromium)
+cd frontend
+npx playwright install --only-shell chromium
+npm run e2e:resume
+```
+
+脚本会构建前端，临时占用本机 13000 和 18080 端口，并在退出时清理测试数据库与上传目录。
+云环境已配置系统 Chromium 时可直接指定对应的 `PLAYWRIGHT_BROWSERS_PATH`，跳过浏览器安装。
+
+- PDF 样本检查提取文字、开源贡献与普通项目分离、修改姓名后的数据库内容、重新进入编辑页的可见预览和下载 PDF 的文字。
+- 中文 TXT 样本检查无开源经历时不会凭空增加该模块。
+- 仅模拟模型 HTTP 响应，无需 API 密钥。测试不衡量真实模型的识别准确率或页面排版。
+- CI 在面向 main 的 PR 和 main 推送时运行。失败时查看 `frontend/test-results/` 或 CI 的 `browser-failure` 附件。单独运行 `npm run e2e` 会跳过需要隔离服务的这组用例。
 
 ## 设计
 

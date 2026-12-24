@@ -13,6 +13,7 @@ from app.entrypoints.http.deps import get_current_user
 from app.infra.config import settings
 from app.infra.database import get_db
 from app.models.billing import BillingSubscription
+from app.services.entitlements import active_subscription, get_entitlements
 from app.services.billing_webhook_service import PayPalWebhookService
 from app.services.paypal_billing_service import (
     PayPalBillingConfigurationError,
@@ -104,17 +105,9 @@ def _current_subscription_for_user(
     user_id: int,
 ) -> BillingSubscription | None:
     """用于处理当前订阅for用户。"""
-    active_subscription = (
-        db.query(BillingSubscription)
-        .filter(
-            BillingSubscription.user_id == user_id,
-            BillingSubscription.status == "ACTIVE",
-        )
-        .order_by(BillingSubscription.id.desc())
-        .first()
-    )
-    if active_subscription is not None:
-        return active_subscription
+    active = active_subscription(db, user_id)
+    if active is not None:
+        return active
 
     pending_subscription = (
         db.query(BillingSubscription)
@@ -209,6 +202,15 @@ async def create_paypal_subscription(
         },
     )
     return result
+
+
+@router.get("/entitlements")
+def read_entitlements(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """返回当前登录用户的套餐及权益，不影响原有订阅状态接口。"""
+    return get_entitlements(db, current_user["id"])
 
 
 @router.get("/status")

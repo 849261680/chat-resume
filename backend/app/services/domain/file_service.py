@@ -6,6 +6,7 @@
 """
 
 import os
+import unicodedata
 import uuid
 from dataclasses import dataclass
 
@@ -14,6 +15,12 @@ from docx import Document
 
 from app.infra.config import settings
 from app.services.errors import ServicePayloadTooLargeError, ServiceValidationError
+
+
+# 仅将 PDF 中的康熙部首映射回普通汉字，保留编号、单位等其他符号。
+_PDF_RADICALS = {
+    code: unicodedata.normalize("NFKC", chr(code)) for code in range(0x2F00, 0x2FD6)
+}
 
 
 @dataclass(frozen=True)
@@ -55,7 +62,7 @@ class FileService:
                 for page in pdf.pages:
                     page_text = page.extract_text()
                     if page_text:
-                        text += page_text + "\n"
+                        text += page_text.translate(_PDF_RADICALS) + "\n"
             return text.strip()
         except Exception as e:
             raise ServiceValidationError(

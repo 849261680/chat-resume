@@ -12,11 +12,7 @@
       },
       "plus": {
         "tagline": "解锁更多优化能力",
-        "features": ["更多 AI 对话额度", "JD 匹配分析", "面试问答训练", "更多导出样式"]
-      },
-      "pro": {
-        "tagline": "获得完整求职工作流",
-        "features": ["深度简历优化", "模拟面试与复盘", "高级模型能力", "优先体验新功能"]
+        "features": ["包含 Free 全部功能", "不限简历份数", "不限模拟面试次数", "识别岗位描述图片中的文字"]
       }
     }
   },
@@ -25,6 +21,13 @@
     "subtitle": "管理您的个人信息",
     "profileTitle": "个人信息",
     "profileSubtitle": "更新用于简历和面试记录中的身份信息。",
+    "subscription": {
+      "ACTIVE": "订阅生效中",
+      "APPROVAL_PENDING": "等待 PayPal 确认",
+      "CANCELLED": "订阅已取消",
+      "SUSPENDED": "订阅已暂停",
+      "EXPIRED": "订阅已到期"
+    },
     "billingTitle": "套餐与支付",
     "back": "返回",
     "choosePlan": "选择套餐",
@@ -32,7 +35,7 @@
     "switchTo": "切换至 {plan}",
     "backToPlans": "返回套餐",
     "confirmSubscription": "确认订阅",
-    "checkoutDescription": "Plus 月度套餐将解锁更多 AI 对话额度、JD 匹配分析和面试训练能力。",
+    "checkoutDescription": "Plus 月度套餐包含不限份数的简历、模拟面试和岗位描述图片识别。",
     "subtotal": "小计",
     "total": "应付合计",
     "contact": "联系信息",

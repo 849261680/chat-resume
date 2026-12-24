@@ -6,18 +6,16 @@ import { ChevronDownIcon, Cog6ToothIcon, ArrowLeftOnRectangleIcon, SparklesIcon 
 import { useAuth } from '@/lib/auth'
 import { useState, useRef, useEffect } from 'react'
 import Logo from '@/components/ui/Logo'
-import { billingApi, type BillingStatus } from '@/lib/api'
+import type { Membership } from '@/lib/api'
 import LocaleSwitcher from '@/components/i18n/LocaleSwitcher'
-import { useLocale, useTranslations } from 'next-intl'
+import { useTranslations } from 'next-intl'
 
 // 顶部主导航栏，Coinbase 风格：白底、蓝色品牌色、pill 形激活态
-export default function MainNavigation() {
+export default function MainNavigation({ plan }: { plan?: Membership['plan'] }) {
   const router = useRouter()
   const { user, logout } = useAuth()
   const t = useTranslations('common')
-  const locale = useLocale()
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
-  const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -31,18 +29,7 @@ export default function MainNavigation() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  useEffect(() => {
-    if (!user) {
-      setBillingStatus(null)
-      return
-    }
-
-    billingApi.getStatus()
-      .then(setBillingStatus)
-      .catch(() => setBillingStatus(null))
-  }, [user])
-
-  const planName = billingStatus?.is_active ? 'Plus' : (locale === 'zh' ? '免费版' : 'Free')
+  const planName = plan ? t('status.' + plan) : '—'
 
   return (
     <header className="bg-white border-b" style={{ borderColor: 'rgba(91,97,110,0.15)' }}>

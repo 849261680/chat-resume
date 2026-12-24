@@ -221,6 +221,24 @@ interface PayPalSubscriptionCheckout {
   approval_url: string
 }
 
+// null 表示不限量，查询中的未知状态由调用方单独处理。
+interface Allowance {
+  limit: number | null
+  used: number
+  remaining: number | null
+}
+
+export interface Membership {
+  plan: 'free' | 'plus'
+  is_paid: boolean
+  entitlements: {
+    resumes: Allowance
+    monthly_interviews: Allowance
+    jd_ocr: boolean
+    pdf_export: boolean
+  }
+}
+
 interface BillingStatus {
   provider: 'paypal' | null
   subscription_id: string | null
@@ -548,6 +566,11 @@ class DigitalHumanAPI {
 }
 
 class BillingAPI {
+  // 读取当前账户的权益及实际用量。
+  static async getEntitlements(): Promise<Membership> {
+    return handleApiResponse<Membership>(await apiFetch('/api/billing/entitlements'))
+  }
+
   // 用于获取状态。
   static async getStatus(): Promise<BillingStatus> {
     const response = await apiFetch('/api/billing/status')

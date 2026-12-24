@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# 使用已构建的前端、临时 SQLite 和独立上传目录运行回归。
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+RESUME_E2E_DIR=$(mktemp -d)
+export RESUME_E2E_DIR
+export BASE_URL=http://127.0.0.1:13000
+export FRONTEND_URL=$BASE_URL BACKEND_CORS_ORIGINS=$BASE_URL
+export DATABASE_URL="sqlite:///$RESUME_E2E_DIR/test.db" UPLOAD_DIR="$RESUME_E2E_DIR/uploads"
+export SECRET_KEY=isolated-test-key DEEPSEEK_API_KEY=fixture OPENAI_AGENTS_PROVIDER=deepseek
+export RESUME_PARSER_PROVIDER=deepseek OPENAI_AGENTS_MODEL=deepseek-flash
+export PATH="$PWD/../backend/.venv/bin:$PATH"
+
+# 只清理本次测试启动的服务和生成的临时文件。
+cleanup() {
+  for pid in ${api:-} ${web:-}; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+  done
+  rm -rf "$RESUME_E2E_DIR"
+}
+trap cleanup EXIT
+(cd ../backend && python -m alembic upgrade head)
+(cd ../backend && exec env PYTHONPATH=. python ../frontend/e2e/resume/fixture.py serve) &
+api=$!
+node_modules/.bin/next start --hostname 127.0.0.1 --port 13000 &
+web=$!
+curl --retry 25 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/health
+curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/zh/register" -o /dev/null
+kill -0 "$api" "$web"
+npm run e2e -- resume/import.spec.ts resume/membership.spec.ts

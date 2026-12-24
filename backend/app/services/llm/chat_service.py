@@ -11,6 +11,8 @@ from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, overload
 
 import httpx
 
+from app.services.llm.usage import model_client
+
 from app.infra.config import settings
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,7 @@ class ChatService:
         api_key: str | None = None,
         api_base: str | None = None,
         provider_name: str = "OpenRouter",
+        feature: str | None = None,
         extra_headers: dict[str, str] | None = None,
     ):
         """用于初始化聊天服务并允许按场景覆盖模型。"""
@@ -49,7 +52,7 @@ class ChatService:
         }
         if extra_headers:
             self.headers.update(extra_headers)
-        self.client = httpx.AsyncClient(timeout=self.timeout)
+        self.client = model_client(provider_name, self.model, feature=feature, timeout=self.timeout)
 
     async def __aenter__(self):
         """上下文管理器入口"""
@@ -314,6 +317,8 @@ class ChatService:
             "temperature": temperature,
             "stream": stream,
         }
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
         if max_tokens:
             payload["max_tokens"] = max_tokens
 

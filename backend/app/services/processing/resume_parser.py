@@ -14,6 +14,8 @@ from time import perf_counter
 from typing import Any, Dict
 
 import httpx
+
+from app.services.llm.usage import model_client
 from dotenv import load_dotenv
 
 from ..domain.file_service import FileService
@@ -25,22 +27,33 @@ load_dotenv()
 
 
 class AIResumeParser:
-    """基于 OpenRouter 的智能简历解析器。"""
+    """使用 DeepSeek 或 OpenRouter 解析简历。"""
 
     def __init__(self):
         """用于初始化当前对象。"""
         self.file_service = FileService()
-        self.api_key = os.getenv("OPENROUTER_API_KEY", "")
-        self.api_base = os.getenv("OPENROUTER_API_BASE", "https://openrouter.ai/api/v1")
-        self.model = (
-            os.getenv("OPENROUTER_RESUME_PARSER_MODEL", "").strip()
-            or os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash")
-        )
+        agent = os.getenv("OPENAI_AGENTS_PROVIDER", "").strip().lower()
+        default = "deepseek" if agent == "deepseek" else "openrouter"
+        self.provider = os.getenv("RESUME_PARSER_PROVIDER", "").strip().lower() or default
+        if self.provider == "deepseek":
+            self.api_key = os.getenv("DEEPSEEK_API_KEY", "")
+            self.api_base = os.getenv("DEEPSEEK_API_BASE", "https://api.deepseek.com")
+            agent_model = os.getenv("OPENAI_AGENTS_MODEL", "") if agent == "deepseek" else ""
+            self.model = (
+                os.getenv("DEEPSEEK_RESUME_PARSER_MODEL", "").strip()
+                or agent_model.strip()
+                or "deepseek-v4-pro"
+            )
+        elif self.provider == "openrouter":
+            self.api_key = os.getenv("OPENROUTER_API_KEY", "")
+            self.api_base = os.getenv("OPENROUTER_API_BASE", "https://openrouter.ai/api/v1")
+            self.model = (
+                os.getenv("OPENROUTER_RESUME_PARSER_MODEL", "").strip()
+                or os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash")
+            )
+        else:
+            raise ValueError("RESUME_PARSER_PROVIDER 仅支持 deepseek 或 openrouter")
         self.max_retries = 3
-        self.timeout = 30
-
-        if not self.api_key:
-            logger.warning("OPENROUTER_API_KEY not found in environment variables")
 
     def parse_resume_text(self, text: str) -> Dict[str, Any]:
         """解析简历文本并结构化 - 主入口方法"""
@@ -94,10 +107,21 @@ class AIResumeParser:
         """使用AI解析简历"""
         # 首先检查API密钥
         if not self.api_key or self.api_key.strip() == "":
-            logger.error("OpenRouter API密钥未配置，无法进行AI解析")
-            raise Exception("OpenRouter API密钥未配置")
+            raise ValueError(f"{self.provider} API 密钥未配置")
 
         prompt = self._create_prompt(text)
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        options: dict[str, Any] = {}
+        if self.provider == "deepseek":
+            options = {
+                "response_format": {"type": "json_object"},
+                "thinking": {"type": "disabled"},
+            }
+        else:
+            headers.update({
+                "HTTP-Referer": "https://chat-resume.com",
+                "X-Title": "Chat Resume Parser",
+            })
 
         for attempt in range(self.max_retries):
             try:
@@ -120,16 +144,12 @@ class AIResumeParser:
                     pool=read_timeout,  # 连接池超时与读取超时一致
                 )
 
-                async with httpx.AsyncClient(timeout=timeout_config) as client:
+                async with model_client(self.provider, self.model, timeout=timeout_config) as client:
                     response = await client.post(
-                        f"{self.api_base}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {self.api_key}",
-                            "Content-Type": "application/json",
-                            "HTTP-Referer": "https://chat-resume.com",
-                            "X-Title": "Chat Resume Parser",
-                        },
+                        f"{self.api_base.rstrip('/')}/chat/completions",
+                        headers=headers,
                         json={
+                            **options,
                             "model": self.model,
                             "messages": [
                                 {
@@ -208,7 +228,7 @@ class AIResumeParser:
                     extra={"model": self.model, "attempt": attempt + 1},
                 )
                 if attempt == self.max_retries - 1:
-                    raise Exception(f"无法连接到OpenRouter API服务器: {e}")
+                    raise Exception(f"无法连接到{self.provider} API服务器: {e}")
                 await asyncio.sleep(2)
             except httpx.HTTPStatusError as e:
                 logger.warning(
@@ -245,6 +265,8 @@ class AIResumeParser:
 1. 只返回JSON数据，不要包含任何其他文字说明
 2. 确保JSON格式完全正确，可以被json.loads()解析
 3. 如果某个字段没有信息，使用空字符串""或空数组[]
+4. 将“开源经历”“开源贡献”“Open Source Contributions”等章节逐项提取到 open_source，普通项目经历放到 projects。不要合并、重复或遗漏两个章节的条目。
+5. 每个开源项目保留原文的名称、角色、时间、链接和每一条贡献。合并同一条内的换行，按原文顺序保留所有要点和数字，不要概括或编造。没有开源经历则返回空数组。
 
 **简历内容：**
 {text}
@@ -261,6 +283,7 @@ class AIResumeParser:
     "website": "个人网站",
     "address": "地址"
   }},
+  "summary": {{"text": "原文的个人简介或自我评价，未提供则留空，不要编造"}},
   "education": [
     {{
       "school": "学校名称",
@@ -282,6 +305,18 @@ class AIResumeParser:
     {{
       "category": "技能类别",
       "items": ["技能1", "技能2"]
+    }}
+  ],
+  "open_source": [
+    {{
+      "name": "开源项目或社区名称",
+      "role": "贡献者角色",
+      "duration": "贡献时间段",
+      "description": "开源项目简介",
+      "technologies": ["技术栈"],
+      "github_url": "仓库链接",
+      "demo_url": "演示链接",
+      "achievements": ["第一条贡献原文", "第二条贡献原文"]
     }}
   ],
   "projects": [
@@ -395,6 +430,27 @@ class AIResumeParser:
 
         return "".join(result)
 
+    @staticmethod
+    def _project_items(items: Any) -> list[dict[str, Any]]:
+        """清洗同构的项目与开源条目，分别保留原始顺序及贡献要点。"""
+        if not isinstance(items, list):
+            return []
+        result = []
+        for item in items:
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            result.append({
+                "name": str(item["name"]),
+                "description": str(item.get("description") or item.get("overview") or ""),
+                "technologies": item["technologies"] if isinstance(item.get("technologies"), list) else [],
+                "role": str(item.get("role") or ""),
+                "duration": str(item.get("duration") or ""),
+                "github_url": str(item.get("github_url") or ""),
+                "demo_url": str(item.get("demo_url") or ""),
+                "achievements": item["achievements"] if isinstance(item.get("achievements"), list) else [],
+            })
+        return result
+
     def _validate_and_enhance(
         self, data: Dict[str, Any], original_text: str
     ) -> Dict[str, Any]:
@@ -404,10 +460,12 @@ class AIResumeParser:
         # 确保基本结构存在
         validated_data = {
             "personal_info": data.get("personal_info", {}),
+            "summary": data.get("summary") or {"text": ""},
             "education": data.get("education", []),
             "work_experience": data.get("work_experience", []),
             "skills": data.get("skills", []),
-            "projects": data.get("projects", []),
+            "projects": self._project_items(data.get("projects")),
+            "open_source": self._project_items(data.get("open_source")),
             "other_info": {},
             "raw_text": original_text,
         }
@@ -447,29 +505,6 @@ class AIResumeParser:
                 if any(items)
             )
             validated_data["skills"] = validated_skills
-
-        # 验证项目格式
-        projects = validated_data["projects"]
-        if isinstance(projects, list):
-            validated_projects = []
-            for project in projects:
-                if isinstance(project, dict) and project.get("name"):
-                    validated_project = {
-                        "name": str(project.get("name", "")),
-                        "description": str(project.get("description", "")),
-                        "technologies": project.get("technologies", [])
-                        if isinstance(project.get("technologies"), list)
-                        else [],
-                        "role": str(project.get("role", "")),
-                        "duration": str(project.get("duration", "")),
-                        "github_url": str(project.get("github_url", "")),
-                        "demo_url": str(project.get("demo_url", "")),
-                        "achievements": project.get("achievements", [])
-                        if isinstance(project.get("achievements"), list)
-                        else [],
-                    }
-                    validated_projects.append(validated_project)
-            validated_data["projects"] = validated_projects
 
         # 计算解析质量分
         quality_score = self._calculate_parsing_quality(validated_data)
@@ -594,6 +629,7 @@ class AIResumeParser:
             "work_experience": [],
             "skills": [],
             "projects": [],
+            "open_source": [],
             "other_info": {},
             "raw_text": text,
             "parsing_quality": 0.0,

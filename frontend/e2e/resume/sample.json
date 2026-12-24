@@ -1,0 +1,13 @@
+{
+  "personal_info": {"name": "Alex Example", "email": "alex@example.org"},
+  "education": [{"school": "Sample University", "major": "Computing"}],
+  "open_source": [{
+    "name": "OrbitKit",
+    "role": "Contributor",
+    "duration": "2025/03 - 2025/06",
+    "achievements": ["Merged 16 patches", "Fixed 7 retries"]
+  }],
+  "work_experience": [{"company": "Example Labs", "position": "Engineer"}],
+  "projects": [{"name": "DeltaBoard", "description": "Metrics dashboard"}],
+  "skills": [{"category": "Languages", "items": ["Python", "TypeScript"]}]
+}

@@ -8,20 +8,13 @@ import {
   ArrowLeftIcon,
   CheckIcon,
   KeyIcon,
-  SparklesIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline'
 import toast from 'react-hot-toast'
-import { billingApi, type BillingStatus, type PayPalPlan } from '@/lib/api'
+import { useEntitlements, usePlanCards } from '@/hooks/useEntitlements'
+import { billingApi, type PayPalPlan } from '@/lib/api'
 import { apiFetch, handleApiResponse } from '@/lib/httpClient'
 import { useTranslations } from 'next-intl'
-
-// 用于格式化套餐卡片价格。
-function formatPlanCardPrice(plan: PayPalPlan | null): string {
-  if (!plan) return 'PayPal'
-  if (plan.currency_code === 'USD') return `$${plan.price}`
-  return `${plan.price} ${plan.currency_code}`
-}
 
 // 用于格式化结账金额。
 function formatCheckoutAmount(plan: PayPalPlan | null): string {
@@ -37,7 +30,7 @@ export default function SettingsPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [isPasswordSaving, setIsPasswordSaving] = useState(false)
   const [isBillingLoading, setIsBillingLoading] = useState(false)
-  const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null)
+  const { plan: currentPlan, subscriptionStatus, failed, retry } = useEntitlements(true)
   const [paypalPlan, setPayPalPlan] = useState<PayPalPlan | null>(null)
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
@@ -52,29 +45,7 @@ export default function SettingsPage() {
   const t = useTranslations('dashboard')
   const common = useTranslations('common')
   const auth = useTranslations('auth')
-  const plans = [
-    {
-      id: 'Free',
-      name: 'Free',
-      price: '$0',
-      tagline: t('pricing.plans.free.tagline'),
-      features: t.raw('pricing.plans.free.features') as string[],
-    },
-    {
-      id: 'Plus',
-      name: 'Plus',
-      price: '',
-      tagline: t('pricing.plans.plus.tagline'),
-      features: t.raw('pricing.plans.plus.features') as string[],
-    },
-    {
-      id: 'Pro',
-      name: 'Pro',
-      price: '$19',
-      tagline: t('pricing.plans.pro.tagline'),
-      features: t.raw('pricing.plans.pro.features') as string[],
-    },
-  ]
+  const renderedPlans = usePlanCards(paypalPlan)
 
   useEffect(() => {
     if (user && !authLoading && !userLoaded) {
@@ -85,27 +56,6 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (!user || authLoading) return
-    const shouldSyncPayPalReturn = new URLSearchParams(window.location.search).get('billing') === 'success'
-    billingApi.getStatus()
-      .then(async status => {
-        if (
-          shouldSyncPayPalReturn &&
-          status.provider === 'paypal' &&
-          status.subscription_id &&
-          !status.is_active
-        ) {
-          try {
-            return await billingApi.syncPayPalSubscription(status.subscription_id)
-          } catch {
-            return status
-          }
-        }
-        return status
-      })
-      .then(setBillingStatus)
-      .catch(() => {
-        setBillingStatus(null)
-      })
     billingApi.getPayPalPlan()
       .then(setPayPalPlan)
       .catch(() => {
@@ -193,12 +143,6 @@ export default function SettingsPage() {
     setIsBillingLoading(true)
     try {
       const checkout = await billingApi.createPayPalSubscription()
-      setBillingStatus({
-        provider: checkout.provider,
-        subscription_id: checkout.subscription_id,
-        status: checkout.status,
-        is_active: false,
-      })
       window.location.href = checkout.approval_url
     } catch (error) {
       toast.error(error instanceof Error ? error.message : common('errors.network'))
@@ -218,12 +162,7 @@ export default function SettingsPage() {
     )
   }
 
-  const currentPlanName = billingStatus?.is_active ? 'Plus' : 'Free'
-  const plusPlanPrice = formatPlanCardPrice(paypalPlan)
   const checkoutAmount = formatCheckoutAmount(paypalPlan)
-  const renderedPlans = plans.map(plan =>
-    plan.id === 'Plus' ? { ...plan, price: plusPlanPrice } : plan
-  )
   const canChangePassword = user?.has_password !== false
 
   return (
@@ -256,6 +195,18 @@ export default function SettingsPage() {
 
       {/* Content */}
       <main className="mx-auto w-full max-w-3xl px-6 py-10">
+        <section className="mb-6 flex items-center justify-between rounded-3xl border bg-white p-6">
+          <div>
+            <span>{common('status.currentPlan')} · {currentPlan ? common('status.' + currentPlan) : failed ? '—' : common('actions.loading')}</span>
+            {subscriptionStatus && t.has('settings.subscription.' + subscriptionStatus) && (
+              <p className="mt-1 text-sm text-gray-600">{t('settings.subscription.' + subscriptionStatus)}</p>
+            )}
+          </div>
+          {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
+          <button type="button" className="text-blue-700" onClick={() => setIsPlanPickerOpen(true)}>
+            {t('settings.choosePlan')}
+          </button>
+        </section>
         <section
           className="p-8"
           style={{
@@ -389,19 +340,17 @@ export default function SettingsPage() {
                 </button>
               </div>
 
-              <div className="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-3">
+              {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
+              <div className="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-2">
                 {renderedPlans.map(plan => {
-                  const isCurrent = currentPlanName === plan.name
+                  const isCurrent = currentPlan === plan.id
                   const isPayable = plan.name === 'Plus'
-                  const isSoon = plan.name === 'Pro'
                   const hasUsdPrice = plan.price.startsWith('$')
                   const buttonLabel = isCurrent
                     ? common('status.currentPlan')
                     : isPayable
                       ? 'Plus'
-                      : isSoon
-                        ? common('status.comingSoon')
-                        : t('settings.switchTo', { plan: plan.name })
+                      : common('status.free')
 
                   return (
                     <section
@@ -449,7 +398,7 @@ export default function SettingsPage() {
 
                       <button
                         type="button"
-                        disabled={isCurrent || isSoon}
+                        disabled={!isPayable || isCurrent || !currentPlan}
                         onClick={isPayable ? () => setPlanPickerStep('checkout') : undefined}
                         className="mt-8 w-full px-5 py-3 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed"
                         style={{
@@ -475,11 +424,7 @@ export default function SettingsPage() {
                       <div className="mt-8 space-y-4">
                         {plan.features.map(feature => (
                           <div key={feature} className="flex items-start gap-3 text-base" style={{ color: '#0a0b0d', lineHeight: '1.5' }}>
-                            {plan.name === 'Pro' ? (
-                              <SparklesIcon className="mt-1 h-4 w-4 flex-shrink-0" />
-                            ) : (
-                              <CheckIcon className="mt-1 h-4 w-4 flex-shrink-0" />
-                            )}
+                            <CheckIcon className="mt-1 h-4 w-4 flex-shrink-0" />
                             <span>{feature}</span>
                           </div>
                         ))}
@@ -575,7 +520,7 @@ export default function SettingsPage() {
                   <button
                     type="button"
                     onClick={handleUpgradeWithPayPal}
-                    disabled={isBillingLoading}
+                    disabled={isBillingLoading || currentPlan !== 'free'}
                     className="mt-8 w-full px-5 py-4 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed disabled:opacity-60"
                     style={{
                       borderRadius: '56px',

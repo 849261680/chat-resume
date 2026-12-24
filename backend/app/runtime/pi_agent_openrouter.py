@@ -12,6 +12,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+from app.services.llm.usage import model_client
 from pi_agent_core import (
     AgentContext,
     AssistantMessage,
@@ -277,7 +279,7 @@ async def _pump_openrouter_stream(
         tool_count=len(body.get("tools", [])),
     )
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with model_client("openrouter", model.id, timeout=timeout) as client:
             async with client.stream(
                 "POST",
                 f"{settings.OPENROUTER_API_BASE.rstrip('/')}/chat/completions",

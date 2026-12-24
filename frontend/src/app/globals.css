@@ -7,6 +7,10 @@
     scroll-behavior: smooth;
   }
 
+  .app-font {
+    font-family: "Inter Variable", system-ui, Arial, sans-serif;
+  }
+
   body {
     color: #0a0b0d;
     background-color: #ffffff;

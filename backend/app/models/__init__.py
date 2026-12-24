@@ -7,6 +7,7 @@ from app.state.models import (
     AgentSession as AgentSession,
 )
 
+from .ai_usage import AIUsage as AIUsage
 from .billing import BillingSubscription as BillingSubscription
 from .billing import BillingWebhookEvent as BillingWebhookEvent
 from .interview import (

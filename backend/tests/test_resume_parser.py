@@ -15,10 +15,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.schemas.resume import ResumeContent
 from app.services.processing.resume_parser import AIResumeParser  # noqa: E402
 
 
@@ -33,12 +36,87 @@ def _parser() -> AIResumeParser:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+class TestOpenSourceParsing(unittest.TestCase):
+    """开源贡献应独立于普通项目保存。"""
+
+    def test_open_source_survives_import(self):
+        """校验提示词、模型输出清洗和编辑器数据转换。"""
+        parser = _parser()
+        text = "开源经历\nOrbit | Contributor\n项目经历\nDashboard"
+        self.assertIn('"open_source"', parser._create_prompt(text))
+        contributions = ["合并 16 个 PR", "修复重试机制", "补充文档", "完善测试"]
+        data = {
+            "open_source": [{
+                "name": "Orbit", "role": "Contributor", "duration": "2025/03 - 2025/06",
+                "github_url": "https://github.com/example/orbit",
+                "achievements": contributions,
+            }, {"name": "Atlas", "description": "日志工具"}],
+            "projects": [{"name": "Dashboard"}],
+        }
+        parsed = parser._validate_and_enhance(data, text)
+        resume = ResumeContent.model_validate(parsed)
+        self.assertEqual([p.name for p in resume.projects], ["Dashboard"])
+        self.assertEqual([p.name for p in resume.open_source], ["Orbit", "Atlas"])
+        item = resume.open_source[0]
+        self.assertEqual(item.role, "Contributor")
+        self.assertEqual(item.duration, "2025/03 - 2025/06")
+        self.assertEqual(item.github_url, "https://github.com/example/orbit")
+        self.assertEqual([h.text for h in item.highlights], contributions)
+        self.assertEqual(resume.open_source[1].overview, "日志工具")
+
+    def test_missing_open_source_stays_empty(self):
+        """缺失、无效或降级时不凭空生成开源经历。"""
+        parser = _parser()
+        for data in [{}, {"open_source": None}, {"open_source": [None, {}]}]:
+            self.assertEqual(parser._validate_and_enhance(data, "")["open_source"], [])
+        self.assertEqual(parser._create_fallback_result("")["open_source"], [])
+
+
+class TestDeepSeekParser(unittest.IsolatedAsyncioTestCase):
+    """验证解析服务选择、请求和失败降级。"""
+
+    async def test_deepseek_uses_agent_config_and_preserves_summary(self):
+        """复用 DeepSeek 账号，使用 JSON 输出并保留个人简介。"""
+        config = {
+            "OPENAI_AGENTS_PROVIDER": "deepseek",
+            "OPENAI_AGENTS_MODEL": "deepseek-v4-pro",
+            "DEEPSEEK_API_KEY": "test-only",
+            "DEEPSEEK_API_BASE": "https://api.deepseek.com/",
+        }
+        with patch.dict(os.environ, config, clear=True):
+            parser = AIResumeParser()
+        with patch("httpx.AsyncClient.post") as post:
+            post.return_value = httpx.Response(200, json={
+                "choices": [{"message": {"content": '{"summary":{"text":"工程师"}}'}}]
+            })
+            result = await parser.parse_resume_text_async("个人简介：工程师")
+        post.assert_awaited_once()
+        self.assertEqual(post.call_args.args[0], "https://api.deepseek.com/chat/completions")
+        headers = post.call_args.kwargs["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer test-only")
+        self.assertNotIn("HTTP-Referer", headers)
+        body = post.call_args.kwargs["json"]
+        self.assertEqual(body["model"], "deepseek-v4-pro")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertEqual(result["summary"]["text"], "工程师")
+        self.assertEqual(result["parsing_method"], "ai")
+
+    async def test_missing_deepseek_key_never_sends_to_other_provider(self):
+        """缺少密钥时保留基础提取，不将简历转发给另一家服务。"""
+        config = {"RESUME_PARSER_PROVIDER": "deepseek", "OPENROUTER_API_KEY": "unused"}
+        with patch.dict(os.environ, config, clear=True), patch("httpx.AsyncClient.post") as post:
+            result = await AIResumeParser().parse_resume_text_async("hello@example.com")
+        post.assert_not_awaited()
+        self.assertEqual(result["parsing_method"], "fallback")
+
+
 class TestParserModelConfig(unittest.TestCase):
     def test_resume_parser_model_overrides_global_openrouter_model(self):
         """用于验证简历parsermodeloverridesglobalopenroutermodel。"""
         with patch.dict(
             "os.environ",
             {
+                "RESUME_PARSER_PROVIDER": "openrouter",
                 "OPENROUTER_API_KEY": "test-key",
                 "OPENROUTER_MODEL": "deepseek/deepseek-v4-pro",
                 "OPENROUTER_RESUME_PARSER_MODEL": "deepseek/deepseek-v4-flash",
@@ -54,6 +132,7 @@ class TestParserModelConfig(unittest.TestCase):
         with patch.dict(
             "os.environ",
             {
+                "RESUME_PARSER_PROVIDER": "openrouter",
                 "OPENROUTER_API_KEY": "test-key",
                 "OPENROUTER_MODEL": "deepseek/deepseek-v4-pro",
             },

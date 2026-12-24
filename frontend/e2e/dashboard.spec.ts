@@ -62,6 +62,23 @@ test.describe('Dashboard', () => {
     await expect(page.locator('body')).not.toContainText('确认 diff')
   })
 
+  // 验证非空列表中的上传与新建操作互不干扰。
+  test('已有简历时可在列表顶部上传文件或新建空白简历', async ({ page }) => {
+    const originalId = await createResumeFromDashboard(page, uniqueEmail('repeat'))
+    await page.goto('/zh/dashboard')
+    const upload = page.getByRole('button', { name: '上传简历', exact: true })
+    await expect(upload).toBeVisible()
+    const chooser = page.waitForEvent('filechooser')
+    await upload.click()
+    const picker = await chooser
+    expect(await picker.element().getAttribute('accept')).toContain('.pdf')
+    await picker.setFiles([])
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await page.getByRole('button', { name: '新建简历', exact: true }).click()
+    await expect(page).toHaveURL(/\/resume\/\d+\/edit$/)
+    expect(page.url()).not.toContain(`/resume/${originalId}/edit`)
+  })
+
   test('页面包含上传简历和新建简历按钮', async ({ page }) => {
     await loginAs(page, uniqueEmail('btn'))
     await expect(page.getByRole('button', { name: '上传简历' })).toBeVisible()

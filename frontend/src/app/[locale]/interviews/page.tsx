@@ -11,6 +11,7 @@ import { useAuth } from '@/lib/auth'
 import { useRouter } from '@/i18n/navigation'
 import { motion } from 'framer-motion'
 import { Link } from '@/i18n/navigation'
+import { useEntitlements } from '@/hooks/useEntitlements'
 import MainNavigation from '@/components/layout/MainNavigation'
 import { resumeApi, type InterviewSessionSummary, type Resume, type ResumeListItem } from '@/lib/api'
 import { formatApiErrorMessage } from '@/lib/apiErrors'
@@ -386,6 +387,8 @@ function InterviewCard({
 // 用于渲染 InterviewsPage 组件。
 export default function InterviewsPage() {
   const { isAuthenticated, isLoading } = useAuth()
+  const { plan, entitlements, failed, retry } = useEntitlements()
+  const allowance = entitlements?.monthly_interviews
   const router = useRouter()
   const locale = useLocale() as AppLocale
   const t = useTranslations('interview')
@@ -680,7 +683,7 @@ export default function InterviewsPage() {
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: '#f9fafb' }}>
-      <MainNavigation />
+      <MainNavigation plan={plan} />
       <div className="flex min-h-[calc(100vh-56px)]">
         <aside
           className="hidden w-[220px] shrink-0 border-r bg-white px-3 py-5 md:flex md:flex-col"
@@ -708,17 +711,20 @@ export default function InterviewsPage() {
             </div>
           </div>
 
-          <div className="mt-auto rounded-xl border p-3.5" style={{ borderColor: LIST_BORDER, backgroundColor: '#f9fafb' }}>
-            <p className="text-[13px] font-medium" style={{ color: LIST_TEXT }}>{t('center.upgradeTitle')}</p>
-            <p className="mt-1 text-xs leading-5" style={{ color: LIST_MUTED }}>{t('center.upgradeDescription')}</p>
-            <Link
-              href="/pricing"
-              className="mt-2.5 inline-flex h-8 w-full items-center justify-center rounded-lg text-xs font-medium text-white"
-              style={{ backgroundColor: LIST_BLUE }}
-            >
-              {t('center.upgradeAction')}
-            </Link>
-          </div>
+          {plan === 'free' && (
+            <div className="mt-auto rounded-xl border p-3.5" style={{ borderColor: LIST_BORDER, backgroundColor: '#f9fafb' }}>
+              <p className="text-[13px] font-medium" style={{ color: LIST_TEXT }}>{t('center.upgradeTitle')}</p>
+              <p className="mt-1 text-xs leading-5" style={{ color: LIST_MUTED }}>{t('center.upgradeDescription')}</p>
+              <Link
+                href="/pricing"
+                className="mt-2.5 inline-flex h-8 w-full items-center justify-center rounded-lg text-xs font-medium text-white"
+                style={{ backgroundColor: LIST_BLUE }}
+              >
+                {t('center.upgradeAction')}
+              </Link>
+            </div>
+          )}
+          {failed && <button type="button" className="mt-auto text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
         </aside>
 
       <main className="flex-1 overflow-y-auto px-8 py-7" style={{ backgroundColor: '#f9fafb' }}>
@@ -915,7 +921,9 @@ export default function InterviewsPage() {
                 <div>
                   <h1 className="text-xl font-medium" style={{ color: LIST_TEXT }}>{t('center.mockTitle')}</h1>
                   <p className="mt-0.5 text-[13px]" style={{ color: LIST_FAINT }}>
-                    {t('center.listSummary', { total: sessions.length, used: Math.min(sessions.length, 3), limit: 3 })}
+                    {allowance && (allowance.limit === null
+                      ? t('center.listSummaryPlus', { total: sessions.length })
+                      : t('center.listSummary', { total: sessions.length, used: allowance.used, limit: allowance.limit }))}
                   </p>
                 </div>
                 <button

@@ -1,0 +1,112 @@
+// 贯穿上传、自动保存、重载和真实 PDF 下载的回归。
+import { execFileSync } from 'node:child_process'
+import { test, expect, type Page } from '@playwright/test'
+import { registerUser, uniqueEmail } from '../helpers'
+import sample from './sample.json'
+
+const dir = process.env.RESUME_E2E_DIR
+test.skip(!dir, '请用 bash e2e/resume/run.sh 启动隔离服务')
+
+// 从独立连接读取 SQLite，或从下载文件中提取文字。
+function inspect(mode: 'read' | 'pdf' | 'usage', path: string) {
+  return execFileSync('python', ['e2e/resume/fixture.py', mode, path], { encoding: 'utf8' })
+}
+
+const [source] = sample.open_source
+const [project] = sample.projects
+const fields = [
+  sample.personal_info.email, sample.education[0].school, sample.education[0].major,
+  source.name, source.role, source.duration, ...source.achievements,
+  sample.work_experience[0].company, sample.work_experience[0].position,
+  project.name, project.description, ...sample.skills[0].items,
+]
+
+// 数组长度与顺序必须一致，防止开源经历被合并到普通项目或丢失贡献。
+function checkRecord(id: string, name: string) {
+  expect(JSON.parse(inspect('read', id))).toMatchObject({
+    parsing_method: 'ai',
+    personal_info: { ...sample.personal_info, name },
+    education: sample.education,
+    work_experience: sample.work_experience,
+    skills: sample.skills,
+    projects: [{ name: project.name, overview: project.description }],
+    open_source: [{
+      name: source.name, role: source.role, duration: source.duration,
+      highlights: source.achievements.map(text => ({ text })),
+    }],
+  })
+}
+
+// 仅检查实际可见的预览，排除用于计算分页的隐藏副本。
+async function checkPreview(page: Page, name: string) {
+  const preview = page.locator('.preview-panel')
+  for (const text of [name, ...fields]) {
+    await expect(preview.getByText(text).filter({ visible: true }).first(), text).toBeVisible()
+  }
+}
+
+// 限定浏览器请求到隔离服务，避免旧构建误连日常开发库。
+async function upload(page: Page, filename: string) {
+  await page.route('**/*', route => {
+    const { origin } = new URL(route.request().url())
+    return [process.env.BASE_URL, 'http://127.0.0.1:18080'].includes(origin)
+      ? route.continue() : route.abort()
+  })
+  await registerUser(page, uniqueEmail('import'))
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '上传简历', exact: true }).click()
+  await (await chooser).setFiles(dir + '/' + filename)
+  await page.waitForURL(/\/resume\/\d+\/edit/, { timeout: 20000 })
+  return page.url().match(/resume\/(\d+)/)![1]
+}
+
+test('中文 TXT 只有普通项目时不生成开源经历', async ({ page }) => {
+  const id = await upload(page, 'plain.txt')
+  const record = JSON.parse(inspect('read', id))
+  expect(record).toMatchObject({
+    parsing_method: 'ai',
+    personal_info: { name: '林小禾', email: 'lin@example.org' },
+    projects: [{ name: '月桥报表', overview: '自动生成运营报表' }],
+  })
+  expect(record.open_source ?? []).toEqual([])
+  await page.getByText('先跳过').click()
+  const preview = page.locator('.preview-panel')
+  await expect(preview.getByRole('heading', { name: '月桥报表' })).toBeVisible()
+  await expect(preview.getByRole('heading', { name: '开源经历' })).toHaveCount(0)
+})
+
+test('上传 PDF 后开源贡献与普通项目在编辑、保存及导出后仍独立完整', async ({ page }, info) => {
+  test.setTimeout(60000)
+  const id = await upload(page, 'sample.pdf')
+  checkRecord(id, sample.personal_info.name)
+  await page.getByText('先跳过').click()
+  await checkPreview(page, sample.personal_info.name)
+  await page.getByRole('button', { name: '个人', exact: true }).click()
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT'
+    && r.url().endsWith('/resumes/' + id) && r.ok())
+  await page.getByPlaceholder('请输入您的姓名').fill('Taylor Example')
+  await saved
+  checkRecord(id, 'Taylor Example')
+  await page.goto('/zh/resume/' + id + '/edit')
+  await checkPreview(page, 'Taylor Example')
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出 PDF' }).click()
+  const path = info.outputPath('result.pdf')
+  await (await download).saveAs(path)
+  const pdf = inspect('pdf', path).replace(/\s/g, '')
+  for (const text of ['Taylor Example', ...fields]) {
+    expect(pdf, text).toContain(text.replace(/\s/g, ''))
+  }
+  expect(pdf).not.toContain('AlexExample')
+
+  // 穿过真实的 Agent SDK，检查解析和对话分别记账且无重复。
+  const chat = await page.request.post('http://127.0.0.1:18080/api/ai/chat/stream', {
+    data: { resume_id: Number(id), message: 'What is the name of my open source project?' },
+  })
+  expect(chat.ok()).toBeTruthy()
+  expect(await chat.text()).toContain('OrbitKit')
+  expect(JSON.parse(inspect('usage', id))).toEqual([
+    ['resume_parse', 'success', 20, 0.00026],
+    ['resume_agent', 'success', 20, 0.00026],
+  ])
+})

@@ -1,0 +1,43 @@
+// 在隔离服务中验证真实 Free 账户，再模拟账单异常和 Plus 返回值。
+import { test, expect } from '@playwright/test'
+import { registerUser, uniqueEmail } from '../helpers'
+
+test.skip(!process.env.RESUME_E2E_DIR, '通过 npm run e2e:resume 启动隔离服务')
+
+test('超额简历仍可访问，权益失败可重试，Plus 用户不再看到升级入口', async ({ page }) => {
+  await page.route('**/api/resumes/', route => route.fulfill({
+    json: Array.from({ length: 4 }, (_, i) => ({
+      id: i + 1, title: 'Sample-' + i, content: {}, updated_at: '2026-01-01T00:00:00Z',
+    })),
+  }))
+  await registerUser(page, uniqueEmail('membership'))
+  await expect(page.getByText('升级 Plus', { exact: true })).toBeVisible()
+  await expect(page.getByText(/^Sample-\d$/)).toHaveCount(4)
+  await page.route('**/api/billing/entitlements', route => route.fulfill({
+    json: { plan: 'plus', is_paid: true, entitlements: {
+      resumes: { limit: null, used: 4, remaining: null },
+      monthly_interviews: { limit: null, used: 0, remaining: null },
+      jd_ocr: true, pdf_export: true,
+    } },
+  }))
+  await page.route('**/api/billing/entitlements', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.reload()
+  await page.getByText('套餐查询失败，点击重试').click()
+  await expect(page.getByText(/Plus 可保存无限简历/)).toBeVisible()
+  await expect(page.getByText('升级 Plus')).toHaveCount(0)
+  await page.route('**/api/billing/status', route => route.fulfill({
+    json: { provider: 'paypal', subscription_id: 'I-TEST', status: 'APPROVAL_PENDING', is_active: false },
+  }))
+  await page.route('**/api/billing/paypal/subscriptions/I-TEST/sync', route => route.fulfill({
+    json: { provider: 'paypal', subscription_id: 'I-TEST', status: 'ACTIVE', is_active: true },
+  }))
+  await page.goto('/zh/settings?billing=success')
+  await expect(page.getByText('订阅生效中')).toBeVisible()
+  await page.getByRole('button', { name: '选择套餐' }).click()
+  await expect(page.getByText('当前套餐 · Plus')).toHaveCount(1)
+  await expect(page.getByText('Pro', { exact: true })).toHaveCount(0)
+  await page.goto('/en/pricing')
+  await expect(page.getByRole('button', { name: 'Current plan' })).toBeDisabled()
+  await expect(page.getByText('Unlimited resumes', { exact: true })).toBeVisible()
+  await expect(page.getByText('Pro', { exact: true })).toHaveCount(0)
+})

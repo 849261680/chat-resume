@@ -24,7 +24,7 @@ async def review_resume_with_llm(
     spec = load_prompt("resume_semantic_judge")
     system_prompt = spec.render(resume_text=resume_text, jd_text=jd_text)
 
-    async with ChatService() as chat:
+    async with ChatService(feature="resume_review") as chat:
         response = await chat.chat_completion(
             messages=[{"role": "user", "content": "请评价这份简历"}],
             temperature=spec.model_defaults.get("temperature", 0.3),

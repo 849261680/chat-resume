@@ -8,59 +8,27 @@ import toast from 'react-hot-toast'
 import {
   ArrowRightIcon,
   CheckIcon,
-  SparklesIcon,
 } from '@heroicons/react/24/outline'
 import Logo from '@/components/ui/Logo'
 import { useAuth } from '@/lib/auth'
-import { billingApi, type BillingStatus, type PayPalPlan } from '@/lib/api'
+import { useEntitlements, usePlanCards } from '@/hooks/useEntitlements'
+import { billingApi, type PayPalPlan } from '@/lib/api'
 import LocaleSwitcher from '@/components/i18n/LocaleSwitcher'
 import { useTranslations } from 'next-intl'
-
-// 格式化 PayPal 返回的套餐价格，未登录或配置缺失时保留可用占位。
-function formatPlanCardPrice(plan: PayPalPlan | null): string {
-  if (!plan) return 'PayPal'
-  if (plan.currency_code === 'USD') return `$${plan.price}`
-  return `${plan.price} ${plan.currency_code}`
-}
 
 // 独立定价页，修复直接访问 /pricing 时的 404。
 export default function PricingPage() {
   const router = useRouter()
   const { user, isLoading: authLoading } = useAuth()
   const [isBillingLoading, setIsBillingLoading] = useState(false)
-  const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null)
+  const { plan: currentPlan, failed, retry } = useEntitlements()
   const [paypalPlan, setPayPalPlan] = useState<PayPalPlan | null>(null)
   const t = useTranslations('dashboard')
   const common = useTranslations('common')
-  const plans = [
-    {
-      id: 'Free',
-      name: 'Free',
-      price: '$0',
-      tagline: t('pricing.plans.free.tagline'),
-      features: t.raw('pricing.plans.free.features') as string[],
-    },
-    {
-      id: 'Plus',
-      name: 'Plus',
-      price: '',
-      tagline: t('pricing.plans.plus.tagline'),
-      features: t.raw('pricing.plans.plus.features') as string[],
-    },
-    {
-      id: 'Pro',
-      name: 'Pro',
-      price: '$20',
-      tagline: t('pricing.plans.pro.tagline'),
-      features: t.raw('pricing.plans.pro.features') as string[],
-    },
-  ]
+  const renderedPlans = usePlanCards(paypalPlan)
 
   useEffect(() => {
     if (!user || authLoading) return
-    billingApi.getStatus()
-      .then(setBillingStatus)
-      .catch(() => setBillingStatus(null))
     billingApi.getPayPalPlan()
       .then(setPayPalPlan)
       .catch(() => setPayPalPlan(null))
@@ -76,12 +44,6 @@ export default function PricingPage() {
     setIsBillingLoading(true)
     try {
       const checkout = await billingApi.createPayPalSubscription()
-      setBillingStatus({
-        provider: checkout.provider,
-        subscription_id: checkout.subscription_id,
-        status: checkout.status,
-        is_active: false,
-      })
       window.location.href = checkout.approval_url
     } catch (error) {
       toast.error(error instanceof Error ? error.message : common('errors.network'))
@@ -89,11 +51,6 @@ export default function PricingPage() {
       setIsBillingLoading(false)
     }
   }
-
-  const currentPlanName = billingStatus?.is_active ? 'Plus' : 'Free'
-  const renderedPlans = plans.map(plan =>
-    plan.id === 'Plus' ? { ...plan, price: formatPlanCardPrice(paypalPlan) } : plan
-  )
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: '#ffffff', color: '#0a0b0d' }}>
@@ -131,19 +88,17 @@ export default function PricingPage() {
             </p>
           </div>
 
-          <div className="mt-8 grid grid-cols-1 gap-5 lg:grid-cols-3">
+          {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
+          <div className="mt-8 grid grid-cols-1 gap-5 lg:grid-cols-2">
             {renderedPlans.map(plan => {
-              const isCurrent = user && currentPlanName === plan.name
+              const isCurrent = user && currentPlan === plan.id
               const isPayable = plan.name === 'Plus'
-              const isSoon = plan.name === 'Pro'
               const hasUsdPrice = plan.price.startsWith('$')
               const buttonLabel = isCurrent
                 ? common('status.currentPlan')
                 : isPayable
                   ? (isBillingLoading ? common('actions.loading') : 'Plus')
-                  : isSoon
-                    ? common('status.comingSoon')
-                    : user
+                  : user
                       ? common('status.free')
                       : common('nav.register')
 
@@ -193,7 +148,7 @@ export default function PricingPage() {
 
                   <button
                     type="button"
-                    disabled={Boolean(isCurrent || isSoon || isBillingLoading)}
+                    disabled={Boolean(isCurrent || (isPayable && (authLoading || (user && !currentPlan))) || isBillingLoading)}
                     onClick={isPayable ? handleChoosePlus : () => router.push(user ? '/resumes' : '/register')}
                     className="mt-8 flex w-full items-center justify-center gap-2 px-5 py-3 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed disabled:opacity-70"
                     style={{
@@ -204,17 +159,13 @@ export default function PricingPage() {
                     }}
                   >
                     {buttonLabel}
-                    {!isCurrent && !isSoon && <ArrowRightIcon className="h-4 w-4" />}
+                    {!isCurrent && <ArrowRightIcon className="h-4 w-4" />}
                   </button>
 
                   <div className="mt-8 space-y-4">
                     {plan.features.map(feature => (
                       <div key={feature} className="flex items-start gap-3 text-base" style={{ color: '#0a0b0d', lineHeight: '1.5' }}>
-                        {plan.name === 'Pro' ? (
-                          <SparklesIcon className="mt-1 h-4 w-4 flex-shrink-0" />
-                        ) : (
-                          <CheckIcon className="mt-1 h-4 w-4 flex-shrink-0" />
-                        )}
+                        <CheckIcon className="mt-1 h-4 w-4 flex-shrink-0" />
                         <span>{feature}</span>
                       </div>
                     ))}

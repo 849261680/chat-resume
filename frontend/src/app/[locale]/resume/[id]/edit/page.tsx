@@ -335,6 +335,10 @@ export default function ResumeEditPage() {
   useEffect(() => {
     if (!isFirstRun || !resume || firstRunTriggeredRef.current) return
     firstRunTriggeredRef.current = true
+    if (resume.content.parsing_method === 'fallback') {
+      toast.error(t('parseFallback'), { id: 'upload', duration: 7000 })
+      return
+    }
     const jd = resume.content.job_application
     if (jd?.jd_text?.trim()) {
       setFirstRunPhase('analyzing')
@@ -343,7 +347,7 @@ export default function ResumeEditPage() {
       setFirstRunTargetCompany(jd?.target_company || '')
       setFirstRunTargetTitle(jd?.target_title || '')
     }
-  }, [isFirstRun, resume])
+  }, [isFirstRun, resume, t])
 
   useEffect(() => {
     if (firstRunPhase !== 'analyzing' || firstRunSentRef.current || isSending || isStreaming) return

@@ -233,15 +233,7 @@
 
 /* 响应式适配 */
 @media screen and (max-width: 768px) {
-  .resume-page {
-    width: 100% !important;
-    max-width: 95vw !important;
-    margin: 0 auto 16px auto !important;
-    padding: 16px !important;
-    box-shadow: none !important;
-    aspect-ratio: 0.7070 !important; /* 保持A4比例 */
-  }
-
+  /* 预览组件按容器缩放整张 A4，移动端也保留原始纸张尺寸。 */
   .page-number {
     font-size: 10px;
     bottom: 8px;

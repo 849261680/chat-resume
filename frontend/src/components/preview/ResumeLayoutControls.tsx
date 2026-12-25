@@ -140,7 +140,7 @@ export default function ResumeLayoutControls({
           <div className="fixed inset-0 z-40" onClick={() => setShowControls(false)} />
 
           <div
-            className="absolute right-0 mt-2 w-80 bg-white z-50"
+            className="fixed left-1/2 top-24 -translate-x-1/2 sm:absolute sm:left-auto sm:top-auto sm:translate-x-0 sm:right-0 mt-2 w-80 max-w-[95vw] max-h-[75dvh] overflow-y-auto bg-white z-50"
             style={{
               borderRadius: '16px',
               border: '1px solid rgba(91,97,110,0.18)',

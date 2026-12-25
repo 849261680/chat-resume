@@ -33,11 +33,13 @@ export function usePanelLayout() {
     () => (editorOpen ? 'var(--editor-panel-width)' : '48px'),
     [editorOpen],
   )
+  // 折叠后仅保留 48px 展开按钮和一条 8px 分隔条，预览已扣除 16px。
+  const agentInset = editorOpen ? 8 : 40
   const panelLayoutStyle = useMemo(() => ({
     ['--editor-panel-width' as string]: editorOpen ? `calc(${editorFlex}% - 8px)` : '48px',
     ['--preview-panel-width' as string]: `calc(${previewFlex}% - 16px)`,
-    ['--agent-panel-width' as string]: `calc(${editorOpen ? agentFlex : collapsedAgentFlex}% - 8px)`,
-  }) as CSSProperties, [agentFlex, collapsedAgentFlex, editorFlex, editorOpen, previewFlex])
+    ['--agent-panel-width' as string]: `calc(${editorOpen ? agentFlex : collapsedAgentFlex}% - ${agentInset}px)`,
+  }) as CSSProperties, [agentFlex, agentInset, collapsedAgentFlex, editorFlex, editorOpen, previewFlex])
 
   // 用于把面板宽度写入 CSS 变量，不触发 React 重渲染。
   const applyPanelWidthVariables = useCallback((nextFlex: PanelFlexState) => {
@@ -48,9 +50,9 @@ export function usePanelLayout() {
     const nextAgentPanelFlex = editorOpen ? nextFlex.agentFlex : 100 - nextPreviewFlex
     panel.style.setProperty('--editor-panel-width', editorOpen ? `calc(${nextFlex.editorFlex}% - 8px)` : '48px')
     panel.style.setProperty('--preview-panel-width', `calc(${nextPreviewFlex}% - 16px)`)
-    panel.style.setProperty('--agent-panel-width', `calc(${nextAgentPanelFlex}% - 8px)`)
+    panel.style.setProperty('--agent-panel-width', `calc(${nextAgentPanelFlex}% - ${agentInset}px)`)
     displayedPanelFlexRef.current = nextFlex
-  }, [editorOpen])
+  }, [agentInset, editorOpen])
 
   // 用于把高频拖拽 DOM 写入合并到浏览器下一帧。
   const schedulePanelWidthApply = useCallback((nextFlex: PanelFlexState) => {
@@ -126,7 +128,9 @@ export function usePanelLayout() {
       const containerWidth = mainPanelsRef.current.offsetWidth
       const delta = moveEvent.clientX - startX
       const deltaFlex = (delta / containerWidth) * 100
-      const nextEditorFlex = Math.min(45, Math.max(18, startFlex + deltaFlex))
+      // 拖动时为编辑区保留 280px 内容及 8px 分隔条。
+      const minEditorFlex = (280 + 8) / containerWidth * 100
+      const nextEditorFlex = Math.min(45, Math.max(18, minEditorFlex, startFlex + deltaFlex))
       const previewFlex = 100 - nextEditorFlex - agentFlex
       if (previewFlex >= 25) {
         schedulePanelWidthApply({ editorFlex: nextEditorFlex, agentFlex })

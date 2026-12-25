@@ -133,6 +133,10 @@ async function installEditorApiMock(
     })
   })
   await page.route(`**/api/resumes/${resume.id}`, async (route) => {
+    // 自动保存后回传更新后的内容，避免模拟接口把表单重置成初始值。
+    if (route.request().method() === 'PUT') {
+      resume = { ...resume, ...route.request().postDataJSON() }
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -1651,4 +1655,38 @@ test.describe('编辑页工作流', () => {
       confirmed: false,
     })
   })
+})
+
+// 检查真实点击命中、栏位切换和窄屏溢出。
+test('响应式布局保留八个编辑入口和独立的折叠按钮', async ({ page }) => {
+  await installEditorApiMock(page)
+  await page.goto('/zh/resume/123/edit')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  for (const width of [1280, 1366, 1440, 1870]) {
+    await page.setViewportSize({ width, height: 800 })
+    for (const label of ['开源', '技能', '岗位', '个人', '简介', '教育', '工作', '项目']) {
+      await button(label).click()
+      await expect(button(label)).toHaveAttribute('aria-pressed', 'true')
+    }
+    await page.getByTitle('折叠编辑器').click()
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    await page.getByTitle('展开编辑区域').click()
+  }
+  await page.getByTitle('折叠编辑器').click()
+  for (const width of [360, 390, 430, 768]) {
+    await page.setViewportSize({ width, height: 844 })
+    await button('编辑').click()
+    await button('岗位').click()
+    await page.getByPlaceholder('请输入目标公司名称').fill('窄屏测试')
+    await button('预览').click()
+    await expect(page.locator('.preview-panel')).toBeVisible()
+    const sheet = page.locator('.preview-panel .resume-page:visible').first()
+    await expect.poll(async () => (await sheet.boundingBox())?.width ?? 0).toBeGreaterThan(width * 0.8)
+    await button('AI 对话').click()
+    await expect(page.locator('.agent-panel')).toBeVisible()
+    await button('编辑').click()
+    await expect(page.getByPlaceholder('请输入目标公司名称')).toHaveValue('窄屏测试')
+    await expect(button('导出 PDF')).toBeInViewport({ ratio: 1 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
 })

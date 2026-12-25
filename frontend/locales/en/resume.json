@@ -102,6 +102,7 @@
     "startInterviewError": "Failed to create interview. Please try again.",
     "export": "Export PDF",
     "exporting": "Generating...",
+    "panels": {"edit": "Edit", "preview": "Preview", "chat": "AI chat"},
     "expandEditor": "Expand editor",
     "collapseEditor": "Collapse editor",
     "clearMessages": "Clear messages",

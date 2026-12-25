@@ -1,6 +1,7 @@
 'use client'
 // 用于提供 app/[locale]/resume/[id]/edit/page.tsx 模块。
 
+import styles from './editor.module.css'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useSearchParams } from 'next/navigation'
@@ -198,6 +199,7 @@ export default function ResumeEditPage() {
   const router = useRouter()
   const { isAuthenticated, isLoading } = useAuth()
   const locale = useLocale() as AppLocale
+  const [panel, setPanel] = useState<'edit' | 'preview' | 'chat'>('edit')
   const [mounted, setMounted] = useState(false)
   const [isCreatingInterview, setIsCreatingInterview] = useState(false)
   const selectionOverlayRef = useRef<ResumeSelectionOverlayHandle>(null)
@@ -299,6 +301,7 @@ export default function ResumeEditPage() {
   }, [dispatchMessage, userInputRequest])
 
   const generateProjectStory = useCallback((project: Project) => {
+    setPanel('chat')
     const jdText = resume?.content.job_application?.jd_text?.trim()
     const context = buildProjectStoryContext(project, resume?.content.job_application)
     const request = buildProjectStoryRequest(Boolean(jdText))
@@ -312,7 +315,12 @@ export default function ResumeEditPage() {
 
   useEffect(() => {
     setApiError(null)
-    setEditorOpen(true)
+    // 进入单栏模式时恢复桌面端折叠的表单。
+    const compact = window.matchMedia('(max-width: 1023px)')
+    const expand = () => { if (compact.matches) setEditorOpen(true) }
+    expand()
+    compact.addEventListener('change', expand)
+    return () => compact.removeEventListener('change', expand)
   }, [setApiError, setEditorOpen])
 
   useEffect(() => {
@@ -351,6 +359,7 @@ export default function ResumeEditPage() {
 
   useEffect(() => {
     if (firstRunPhase !== 'analyzing' || firstRunSentRef.current || isSending || isStreaming) return
+    setPanel('chat')
     firstRunSentRef.current = true
     void sendMessageWithContext('', '请分析我的简历与目标岗位的匹配情况。列出3个最主要的岗位差距，然后针对最重要的一个差距，给出一条具体的修改建议并生成可供我确认的修改。')
   }, [firstRunPhase, isSending, isStreaming, sendMessageWithContext])
@@ -473,12 +482,12 @@ export default function ResumeEditPage() {
   }
 
   return (
-    <div className="min-h-screen" style={{ backgroundColor: '#ffffff' }}>
+    <div className="flex h-dvh flex-col print:h-auto" style={{ backgroundColor: '#ffffff' }}>
       {/* Header — Coinbase 风格 */}
       <header className="bg-white print:hidden" style={{ borderBottom: '1px solid rgba(91,97,110,0.15)' }}>
-        <div className="w-full px-6">
+        <div className="w-full px-2 sm:px-6">
           <div className="flex justify-between items-center py-3">
-            <div className="flex items-center gap-3 pr-8">
+            <div className="flex items-center gap-3 sm:pr-8">
               <Link
                 href="/dashboard"
                 className="flex items-center p-2 transition-colors"
@@ -489,7 +498,7 @@ export default function ResumeEditPage() {
               </Link>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className={styles.actions}>
               <button
                 onClick={handleStartInterview}
                 disabled={isCreatingInterview}
@@ -576,7 +585,7 @@ export default function ResumeEditPage() {
 
       {/* Main Content — 三栏布局 */}
       <main
-        className="max-w-full mx-auto px-6 py-3"
+        className="flex min-h-0 flex-1 flex-col px-2 py-2 lg:px-6 lg:py-3"
         onPointerDown={(event) => selectionOverlayRef.current?.handleMainPointerDown(event)}
         onPointerUp={() => selectionOverlayRef.current?.updateSelectionAction()}
         onMouseUp={() => selectionOverlayRef.current?.updateSelectionAction()}
@@ -591,12 +600,30 @@ export default function ResumeEditPage() {
           pasteLabel={t('pasteSelectionToChat')}
           isSending={isSending}
           isStreaming={isStreaming}
-          appendToInputMessage={(text) => chatInputBoxRef.current?.appendSelectedContext(text)}
-          sendMessageWithContext={sendMessageWithContext}
+          appendToInputMessage={(text) => {
+            setPanel('chat')
+            chatInputBoxRef.current?.appendSelectedContext(text)
+          }}
+          sendMessageWithContext={(selection, prompt) => {
+            setPanel('chat')
+            return sendMessageWithContext(selection, prompt)
+          }}
         />
+        <div className="mb-2 flex rounded-xl bg-gray-100 p-1 lg:hidden print:hidden">
+          {(['edit', 'preview', 'chat'] as const).map(key => (
+            <button
+              key={key}
+              aria-pressed={panel === key}
+              onClick={() => setPanel(key)}
+              className="flex-1 rounded-lg py-2 text-sm font-semibold text-gray-600 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm"
+            >
+              {t(`panels.${key}`)}
+            </button>
+          ))}
+        </div>
         <div
           ref={mainPanelsRef}
-          className="flex gap-0 h-[calc(100vh-120px)]"
+          className={styles.panels}
           style={panelLayoutStyle}
         >
           {/* Left Panel - Editor */}
@@ -606,11 +633,12 @@ export default function ResumeEditPage() {
             animate={{ opacity: 1, width: editorAnimateWidth }}
             exit={{ opacity: 0, width: 0 }}
             transition={{ duration: 0.35, ease: 'easeInOut' }}
-            className="flex flex-col min-h-0 print:hidden overflow-hidden"
+            data-active={panel === 'edit'}
+            className="flex flex-col min-h-0 min-w-0 print:hidden overflow-hidden"
             style={{ flexShrink: 0, flexGrow: 0 }}
           >
             {!editorOpen ? (
-              <div
+              <button
                 className="flex flex-col items-center justify-center h-full w-12 cursor-pointer transition-colors group"
                 style={{ backgroundColor: '#eef0f3' }}
                 onClick={() => setEditorOpen(true)}
@@ -619,7 +647,7 @@ export default function ResumeEditPage() {
                 onMouseLeave={e => (e.currentTarget.style.backgroundColor = '#eef0f3')}
               >
                 <ChevronRightIcon className="w-5 h-5" style={{ color: '#5b616e' }} />
-              </div>
+              </button>
             ) : (
             <div
               className="relative p-4 flex-1 min-h-0 overflow-hidden flex flex-col"
@@ -631,39 +659,27 @@ export default function ResumeEditPage() {
             >
               <div className="flex-1 flex flex-col min-h-0">
                 {/* Section Tabs */}
-                <div
-                  className="flex items-center gap-1 mb-5 flex-shrink-0 pb-0"
-                  style={{ borderBottom: '1px solid rgba(91,97,110,0.15)' }}
-                >
-                  {editorSections.map(section => (
-                    <button
-                      key={section.key}
-                      onClick={() => setActiveSection(section.key)}
-                      className="px-4 py-2.5 text-sm font-semibold transition-colors relative"
-                      style={{
-                        color: activeSection === section.key ? '#0052ff' : '#5b616e',
-                      }}
-                    >
-                      <span>{section.label}</span>
-                      {activeSection === section.key && (
-                        <div
-                          className="absolute bottom-0 left-0 right-0 h-0.5"
-                          style={{ backgroundColor: '#0052ff', borderRadius: '2px 2px 0 0' }}
-                        />
-                      )}
-                    </button>
-                  ))}
+                <div className="mb-4 flex shrink-0 items-start gap-1 border-b border-gray-200">
+                  <div className={styles.sections} lang={locale}>
+                    {editorSections.map(section => (
+                      <button
+                        key={section.key}
+                        onClick={() => setActiveSection(section.key)}
+                        aria-pressed={activeSection === section.key}
+                        className="border-b-2 border-transparent px-1 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-50 aria-pressed:border-blue-600 aria-pressed:text-blue-700"
+                      >
+                        {section.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    onClick={() => setEditorOpen(false)}
+                    className="hidden shrink-0 rounded-lg p-2 text-gray-500 hover:bg-gray-100 lg:block"
+                    title={t('collapseEditor')}
+                  >
+                    <ChevronLeftIcon className="h-5 w-5" />
+                  </button>
                 </div>
-                <button
-                  onClick={() => setEditorOpen(false)}
-                  className="absolute right-4 top-4 p-1.5 transition-colors"
-                  style={{ borderRadius: '8px', color: '#9ca3af' }}
-                  title={t('collapseEditor')}
-                  onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#eef0f3'; e.currentTarget.style.color = '#5b616e' }}
-                  onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; e.currentTarget.style.color = '#9ca3af' }}
-                >
-                  <ChevronLeftIcon className="w-5 h-5" />
-                </button>
 
                 {/* Editor Content */}
                 <div className="flex-1 overflow-y-auto min-h-0 hide-scrollbar px-1">
@@ -737,7 +753,7 @@ export default function ResumeEditPage() {
 
           {editorOpen && (
             <div
-              className="w-2 flex-shrink-0 cursor-col-resize flex items-center justify-center group select-none print:hidden"
+              className="w-2 flex-shrink-0 cursor-col-resize hidden lg:flex items-center justify-center group select-none print:hidden"
               onPointerDown={handleEditorDividerPointerDown}
             >
               <div
@@ -751,6 +767,7 @@ export default function ResumeEditPage() {
 
           {/* Middle Panel - Preview */}
           <motion.div
+            data-active={panel === 'preview'}
             ref={previewPanelRef}
             layout={!isResizingPanels}
             initial={false}
@@ -778,7 +795,7 @@ export default function ResumeEditPage() {
 
           {/* 拖拽分隔条 */}
           <div
-            className="w-2 flex-shrink-0 cursor-col-resize flex items-center justify-center group select-none print:hidden"
+            className="w-2 flex-shrink-0 cursor-col-resize hidden lg:flex items-center justify-center group select-none print:hidden"
             onPointerDown={handleAgentDividerPointerDown}
           >
             <div className="w-0.5 h-full transition-colors rounded-full" style={{ backgroundColor: 'transparent' }} />
@@ -790,6 +807,7 @@ export default function ResumeEditPage() {
             initial={false}
             animate={{ opacity: 1, y: 0 }}
             transition={{ layout: { duration: 0.35, ease: 'easeInOut' } }}
+            data-active={panel === 'chat'}
             className="agent-panel flex flex-col min-h-0 min-w-0 print:hidden"
             style={{ flex: '0 0 var(--agent-panel-width)' }}
           >

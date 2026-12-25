@@ -297,6 +297,7 @@ const ResumeSelectionOverlay = forwardRef<ResumeSelectionOverlayHandle, ResumeSe
             color: '#ffffff',
           }}
           onPointerDown={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.preventDefault()}
           onMouseUp={(event) => event.stopPropagation()}
         >
@@ -361,6 +362,7 @@ const ResumeSelectionOverlay = forwardRef<ResumeSelectionOverlayHandle, ResumeSe
             color: '#ffffff',
           }}
           onPointerDown={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.preventDefault()}
           onMouseUp={(event) => event.stopPropagation()}
         >

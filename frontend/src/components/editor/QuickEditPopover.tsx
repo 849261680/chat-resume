@@ -65,6 +65,7 @@ export default function QuickEditPopover({
       onMouseUp={(event) => event.stopPropagation()}
       onKeyUp={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
+      onPointerUp={(event) => event.stopPropagation()}
     >
       <button
         type="button"
@@ -98,7 +99,7 @@ export default function QuickEditPopover({
           ref={submitButtonRef}
           type="button"
           aria-label="发送快速优化"
-          disabled
+          disabled={disabled}
           className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed"
           style={{
             backgroundColor: '#eef0f3',

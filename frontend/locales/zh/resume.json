@@ -102,6 +102,7 @@
     "startInterviewError": "创建面试失败，请稍后重试",
     "export": "导出 PDF",
     "exporting": "生成中...",
+    "panels": {"edit": "编辑", "preview": "预览", "chat": "AI 对话"},
     "expandEditor": "展开编辑区域",
     "collapseEditor": "折叠编辑器",
     "clearMessages": "清空消息",

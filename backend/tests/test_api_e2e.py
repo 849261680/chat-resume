@@ -92,7 +92,7 @@ def _register(
     full_name: str | None = None,
 ):
     """用于处理register。"""
-    payload = {"email": email, "password": password}
+    payload = {"email": email, "password": password, "policy_version": "2026-12-26"}
     if full_name:
         payload["full_name"] = full_name
     return client.post("/api/auth/register", json=payload)
@@ -193,7 +193,7 @@ def _configure_google_oauth(monkeypatch):
 
 def _issue_google_state(client: TestClient) -> str:
     """用于处理issueGooglestate。"""
-    start_resp = client.get("/api/auth/google/login", follow_redirects=False)
+    start_resp = client.get("/api/auth/google/login?policy_version=2026-12-26", follow_redirects=False)
     assert start_resp.status_code == 302
     return parse_qs(urlparse(start_resp.headers["location"]).query)["state"][0]
 
@@ -4972,3 +4972,119 @@ def test_resend_reset_delivery(client, monkeypatch):
         assert post.call_count == 2
         assert success.status_code == failed.status_code == other.status_code == 200
         assert success.json() == failed.json() == other.json()
+
+
+def test_rights_consent_and_deletion(client, tmp_path, monkeypatch):
+    """拒绝过期协议和错误密码，注销仅清除当前用户的会话和内容。"""
+    from app.infra.config import settings
+    from app.models.billing import BillingSubscription, BillingWebhookEvent
+    from app.models.resume import Resume, ResumeChatMessage, JobPost
+    from app.models.interview import InterviewSession, InterviewTurn
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    email = "rights@example.com"
+    data = {"email": email, "password": "password123"}
+    assert client.post("/api/auth/register", json=data).status_code == 422
+    assert client.post("/api/auth/register", json={**data, "policy_version": "old"}).status_code == 422
+    uid = _register(client, email).json()["id"]
+    other = _register(client, "other@example.com").json()["id"]
+    token = _login(client, email)
+    client.post("/api/resumes/", json={"title": "private", "content": _empty_resume_content()})
+    file = tmp_path / "original.pdf"
+    file.write_bytes(b"private")
+    with _TestingSession() as db:
+        user = db.get(User, uid)
+        assert user.policy_version == "2026-12-26" and user.accepted_at
+        resume = db.query(Resume).filter_by(owner_id=uid).one()
+        resume.file_path = str(file)
+        db.add(JobPost(user_id=uid, jd_text="private"))
+        db.add(ResumeChatMessage(resume_id=resume.id, role="user", content="private"))
+        interview = InterviewSession(user_id=uid, resume_id=resume.id)
+        db.add(interview)
+        db.add(AgentSession(id="private", user_id=uid, resume_id=resume.id, task_type="chat"))
+        db.flush()
+        db.add(InterviewTurn(session_id=interview.id, question="private", turn_index=0))
+        db.add(AgentEvent(session_id="private", sequence=1, source="test", event_type="message"))
+        db.add(BillingWebhookEvent(provider="paypal", event_id="event-1",
+            raw_payload={"resource": {"id": "I-TEST", "email": email}}))
+        db.add(BillingSubscription(user_id=uid, provider="paypal",
+            provider_subscription_id="I-TEST", status="ACTIVE"))
+        db.commit()
+    route = "/api/auth/delete-account"
+    payload = {"confirmation": "DELETE", "credential": "password123"}
+    assert client.post(route, json={**payload, "credential": "wrong"}).status_code == 403
+    assert client.post(route, json=payload).status_code == 409
+    assert file.exists()
+    with _TestingSession() as db:
+        db.query(BillingSubscription).one().status = "CANCELLED"
+        db.commit()
+    assert client.post(route, json=payload).status_code == 200
+    assert not file.exists()
+    assert client.get("/api/auth/me", headers=_auth_headers(token)).status_code == 401
+    with _TestingSession() as db:
+        assert db.get(User, other).is_active
+        assert db.query(User).filter_by(email=email).first() is None
+        for model in (Resume, ResumeChatMessage, JobPost, InterviewSession, InterviewTurn, AgentEvent, AgentSession):
+            assert db.query(model).count() == 0
+        assert db.query(BillingWebhookEvent).one().raw_payload is None
+        assert db.query(BillingSubscription).one().status == "CANCELLED"
+
+
+def test_rights_support(client, monkeypatch):
+    """收件地址不可被访客改写，未配置时不误报成功。"""
+    from app.infra.config import settings
+    from app.entrypoints.http.auth import password_reset_mailer
+    data = {"email": "user@example.com", "category": "refund", "message": "order number"}
+    route = "/api/auth/support"
+    monkeypatch.setattr(settings, "SUPPORT_INBOX", "")
+    assert client.post(route, json=data).status_code == 503
+    sent = []
+    monkeypatch.setattr(settings, "SUPPORT_INBOX", "owner@example.com")
+    monkeypatch.setattr(password_reset_mailer, "send_text", lambda **kw: sent.append(kw))
+    assert client.post(route, json={**data, "to": "fake@example.com"}).status_code == 422
+    assert client.post(route, json=data).status_code == 200
+    assert sent[0]["email"] == "owner@example.com"
+    assert data["email"] in sent[0]["text"]
+
+
+def test_rights_google_deletion(client, monkeypatch):
+    """Only the newest unexpired mailbox challenge authorizes a Google-only deletion."""
+    from app.entrypoints.http.auth import password_reset_mailer
+    email = "google-delete@example.com"
+    uid = _register(client, email).json()["id"]
+    _login(client, email)
+    with _TestingSession() as db:
+        db.get(User, uid).hashed_password = None
+        db.commit()
+    sent = []
+    monkeypatch.setattr(password_reset_mailer, "send_text", lambda **kw: sent.append(kw))
+    assert client.post("/api/auth/deletion-code").status_code == 200
+    assert sent[0]["email"] == email
+    code = sent[0]["text"].splitlines()[0].split()[-1]
+    route = "/api/auth/delete-account"
+    with _TestingSession() as db:
+        db.get(User, uid).deletion_expires = 1
+        db.commit()
+    payload = {"confirmation": "DELETE", "credential": code}
+    assert client.post(route, json=payload).status_code == 403
+    assert client.post("/api/auth/deletion-code").status_code == 200
+    assert client.post(route, json=payload).status_code == 403
+    payload["credential"] = sent[1]["text"].splitlines()[0].split()[-1]
+    assert client.post(route, json=payload).status_code == 200
+    assert client.post(route, json=payload).status_code == 401
+
+
+def test_rights_delivery_failure(client, monkeypatch):
+    """Do not claim delivery after a provider error or disclose its contents."""
+    from app.entrypoints.http.auth import password_reset_mailer
+    from app.infra.config import settings
+
+    def fail(**kwargs):
+        """Simulate an upstream error."""
+        raise RuntimeError("private_error")
+
+    monkeypatch.setattr(settings, "SUPPORT_INBOX", "support@example.com")
+    monkeypatch.setattr(password_reset_mailer, "send_text", fail)
+    data = {"category": "privacy", "email": "user@example.com", "message": "data request"}
+    response = client.post("/api/auth/support", json=data)
+    assert response.status_code == 503
+    assert "private_error" not in response.text

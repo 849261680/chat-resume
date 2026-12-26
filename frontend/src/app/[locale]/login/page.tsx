@@ -3,6 +3,7 @@
 
 export const dynamic = 'force-dynamic'
 
+import { RightsLinks } from '@/components/rights/RightsPage'
 import { motion } from 'framer-motion'
 import { Link } from '@/i18n/navigation'
 import { usePasswordResetAvailable } from '@/hooks/usePasswordResetAvailable'
@@ -178,6 +179,7 @@ export default function LoginPage() {
               </Link>
             </div>
           </div>
+          <RightsLinks />
         </motion.div>
       </div>
     </div>

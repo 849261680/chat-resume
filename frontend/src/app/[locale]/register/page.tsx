@@ -3,6 +3,8 @@
 
 export const dynamic = 'force-dynamic'
 
+import { POLICY_VERSION } from '@/lib/policy'
+import { RightsLinks } from '@/components/rights/RightsPage'
 import { motion } from 'framer-motion'
 import { Link } from '@/i18n/navigation'
 import { useEffect, useState } from 'react'
@@ -23,6 +25,7 @@ interface RegisterForm {
 
 // 注册页，Coinbase 风格
 export default function RegisterPage() {
+  const [accepted, setAccepted] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const { register: registerUser, isLoading } = useAuth()
@@ -43,7 +46,8 @@ export default function RegisterPage() {
   // 用于处理onsubmit。
   const onSubmit = async (data: RegisterForm) => {
     try {
-      const success = await registerUser(data.email, data.password)
+      if (!accepted) return
+      const success = await registerUser(data.email, data.password, POLICY_VERSION)
       if (success) router.push('/dashboard')
     } catch (error) {
       console.error('register failed:', error)
@@ -83,7 +87,25 @@ export default function RegisterPage() {
               borderRadius: '24px',
             }}
           >
-            <GoogleContinueLink />
+              <div className="flex items-start gap-2.5 mb-4">
+                <input
+                  id="agree-terms"
+                  checked={accepted}
+                  onChange={event => setAccepted(event.target.checked)}
+                  type="checkbox"
+                  required
+                  className="h-4 w-4 mt-0.5 rounded"
+                  style={{ accentColor: '#0052ff' }}
+                />
+                <label htmlFor="agree-terms" className="text-sm" style={{ color: '#5b616e' }}>
+                  {t('register.termsPrefix')}{' '}
+                  <Link href="/terms" target="_blank" rel="noopener" className="font-semibold text-blue-700">{t('register.terms')}</Link>
+                  {' '}{t('register.termsJoiner')}{' '}
+                  <Link href="/privacy" target="_blank" rel="noopener" className="font-semibold text-blue-700">{t('register.privacy')}</Link>
+                </label>
+              </div>
+
+            <GoogleContinueLink version={accepted ? POLICY_VERSION : ''} />
 
             <div className="my-6 flex items-center gap-3">
               <div className="h-px flex-1" style={{ backgroundColor: 'rgba(91,97,110,0.2)' }} />
@@ -157,25 +179,9 @@ export default function RegisterPage() {
                 )}
               </div>
 
-              <div className="flex items-start gap-2.5 pt-1">
-                <input
-                  id="agree-terms"
-                  type="checkbox"
-                  required
-                  className="h-4 w-4 mt-0.5 rounded"
-                  style={{ accentColor: '#0052ff' }}
-                />
-                <label htmlFor="agree-terms" className="text-sm" style={{ color: '#5b616e' }}>
-                  {t('register.termsPrefix')}{' '}
-                  <span className="font-semibold" style={{ color: '#0052ff' }}>{t('register.terms')}</span>
-                  {' '}{t('register.termsJoiner')}{' '}
-                  <span className="font-semibold" style={{ color: '#0052ff' }}>{t('register.privacy')}</span>
-                </label>
-              </div>
-
               <button
                 type="submit"
-                disabled={isLoading}
+                disabled={isLoading || !accepted}
                 className="btn-primary w-full btn-lg"
               >
                 {isLoading ? t('register.submitting') : t('register.submit')}
@@ -189,6 +195,7 @@ export default function RegisterPage() {
               </Link>
             </div>
           </div>
+          <RightsLinks />
         </motion.div>
       </div>
     </div>

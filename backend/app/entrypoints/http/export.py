@@ -11,6 +11,7 @@ from app.entrypoints.http.deps import get_current_user
 from app.infra.database import get_db
 from app.infra.security import verify_download_token
 from app.schemas.export import ExportRequest, ExportResponse
+from app.services.auth.account_deletion import locked_account
 from app.services.domain import ResumeService
 from app.services.processing import ExportService
 
@@ -26,6 +27,8 @@ async def export_resume(
 ):
     """用于把指定简历导出成目标格式文件。"""
 
+    # Prevent in-flight exports from recreating files after deletion.
+    locked_account(db, current_user["id"])
     # 验证简历权限
     resume_service = ResumeService(db)
     resume = resume_service.get_by_id(resume_id)
@@ -99,7 +102,7 @@ async def download_file(
         )
 
     export_service = ExportService()
-    filepath = os.path.join(export_service.export_dir, filename)
+    filepath = os.path.join(export_service.export_dir, str(user_id), filename)
 
     if not os.path.exists(filepath):
         raise HTTPException(

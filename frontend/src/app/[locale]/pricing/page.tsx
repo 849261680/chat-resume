@@ -1,6 +1,7 @@
 'use client'
 // 用于提供 app/[locale]/pricing/page.tsx 模块。
 
+import { RightsLinks } from '@/components/rights/RightsPage'
 import { Link } from '@/i18n/navigation'
 import { useRouter } from '@/i18n/navigation'
 import { useEffect, useState } from 'react'
@@ -175,6 +176,7 @@ export default function PricingPage() {
             })}
           </div>
         </section>
+        <RightsLinks />
       </main>
     </div>
   )

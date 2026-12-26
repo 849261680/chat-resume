@@ -174,6 +174,7 @@ def ensure_user(client: httpx.Client, base_url: str, email: str, password: str) 
     register_response = client.post(
         api_url(base_url, "/api/auth/register"),
         json={
+            "policy_version": "2026-12-26",
             "email": email,
             "password": password,
             "full_name": "面试链路指标用户",

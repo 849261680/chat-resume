@@ -24,6 +24,7 @@ interface LoginResponse {
 
 // 注册请求接口
 interface RegisterRequest {
+  policy_version: string
   email: string
   password: string
   full_name?: string
@@ -35,7 +36,7 @@ interface AuthContextType {
   isAuthenticated: boolean
   isLoading: boolean
   login: (email: string, password: string) => Promise<boolean>
-  register: (email: string, password: string) => Promise<boolean>
+  register: (email: string, password: string, version: string) => Promise<boolean>
   logout: () => void
   updateUser: (userData: Partial<User>) => void
   refreshUser: () => Promise<void>
@@ -180,9 +181,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   // 注册函数
-  const register = async (email: string, password: string): Promise<boolean> => {
+  const register = async (email: string, password: string, version: string): Promise<boolean> => {
     try {
       await AuthAPI.register({
+        policy_version: version,
         email,
         password,
       })

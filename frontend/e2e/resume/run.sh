@@ -29,4 +29,4 @@ web=$!
 curl --retry 25 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/health
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/zh/register" -o /dev/null
 kill -0 "$api" "$web"
-npm run e2e -- resume/import.spec.ts resume/membership.spec.ts
+npm run e2e -- resume/import.spec.ts resume/membership.spec.ts resume/rights.spec.ts

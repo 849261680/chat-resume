@@ -5,6 +5,7 @@
 处理用户数据验证和安全性检查。
 """
 
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -34,6 +35,8 @@ class UserService:
         hashed_password = get_password_hash(user_create.password)
         user = User(
             email=user_create.email,
+            policy_version=user_create.policy_version,
+            accepted_at=datetime.now(timezone.utc),
             hashed_password=hashed_password,
             full_name=user_create.full_name,
         )

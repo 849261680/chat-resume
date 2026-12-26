@@ -5,17 +5,23 @@ import { useTranslations } from 'next-intl'
 import { apiUrl } from '@/lib/httpClient'
 
 // 用于获取Google登录地址。
-function getGoogleLoginUrl() {
-  return apiUrl('/api/auth/google/login')
+function getGoogleLoginUrl(version?: string) {
+  return apiUrl('/api/auth/google/login' + (version ? '?policy_version=' + version : ''))
 }
 
 // 用于渲染 GoogleContinueLink 组件。
-export default function GoogleContinueLink() {
+export default function GoogleContinueLink({ version }: { version?: string }) {
   const t = useTranslations('auth.oauth')
 
   return (
     <a
-      href={getGoogleLoginUrl()}
+      href={getGoogleLoginUrl(version)}
+      aria-disabled={version === ''}
+      onClick={event => {
+        if (version !== '') return
+        event.preventDefault()
+        document.getElementById('agree-terms')?.focus()
+      }}
       aria-label={t('google')}
       className="flex h-12 w-full items-center justify-center gap-3 rounded-full border text-base font-semibold transition-colors hover:bg-gray-50"
       style={{ borderColor: 'rgba(91,97,110,0.28)', color: '#0a0b0d' }}

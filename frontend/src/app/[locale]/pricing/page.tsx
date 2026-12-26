@@ -19,14 +19,14 @@ export default function PricingPage() {
   const router = useRouter()
   const { user, isLoading: authLoading } = useAuth()
   const { plan: currentPlan, failed, retry } = useEntitlements()
-  const { paypalPlan, priceFailed, reloadPrice } = usePrice()
+  const { plan: quote, priceFailed, reloadPrice } = usePrice()
   const t = useTranslations('dashboard')
   const common = useTranslations('common')
-  const renderedPlans = usePlanCards(paypalPlan)
+  const renderedPlans = usePlanCards(quote)
 
-  // Confirmation is always shown before leaving for PayPal.
+  // Confirmation is always shown before opening the payment provider.
   const handleChoosePlus = () => {
-    if (paypalPlan) router.push(user ? '/settings?upgrade=1&checkout=plus' : '/login?next=/pricing')
+    if (quote) router.push(user ? '/settings?upgrade=1&checkout=plus' : '/login?next=/pricing')
   }
 
   return (
@@ -123,11 +123,11 @@ export default function PricingPage() {
                     )}
                   </div>
 
-                  {isPayable && paypalPlan && <p className="mt-3 text-sm">{t('renewal')}</p>}
+                  {isPayable && quote && <p className="mt-3 text-sm">{t('renewal')}</p>}
                   {isPayable && priceFailed && <button onClick={reloadPrice} className="mt-3 text-blue-700 underline">{t('priceRetry')}</button>}
                   <button
                     type="button"
-                    disabled={Boolean(isCurrent || (isPayable && (!paypalPlan || authLoading || (user && !currentPlan))))}
+                    disabled={Boolean(isCurrent || (isPayable && (!quote || authLoading || (user && !currentPlan))))}
                     onClick={isPayable ? handleChoosePlus : () => router.push(user ? '/resumes' : '/register')}
                     className="mt-8 flex w-full items-center justify-center gap-2 px-5 py-3 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed disabled:opacity-70"
                     style={{

@@ -14,12 +14,12 @@ import {
 } from '@heroicons/react/24/outline'
 import toast from 'react-hot-toast'
 import { useEntitlements, usePlanCards, usePrice } from '@/hooks/useEntitlements'
-import { billingApi, type PayPalPlan } from '@/lib/api'
+import { billingApi, type BillingPlan } from '@/lib/api'
 import { apiFetch, handleApiResponse } from '@/lib/httpClient'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 
 // 用于格式化结账金额。
-function formatCheckoutAmount(plan: PayPalPlan | null): string {
+function formatCheckoutAmount(plan: BillingPlan | null): string {
   if (!plan) return '—'
   if (plan.currency_code === 'USD') return `US$${plan.price}`
   return `${plan.price} ${plan.currency_code}`
@@ -49,8 +49,9 @@ function AccountSettings({ user }: { user: User }) {
   const [isLoading, setIsLoading] = useState(false)
   const [isPasswordSaving, setIsPasswordSaving] = useState(false)
   const [isBillingLoading, setIsBillingLoading] = useState(false)
-  const { plan: currentPlan, subscriptionStatus, subscriptionId, entitlements, failed, syncFailed, retry } = useEntitlements(true)
-  const { paypalPlan, priceFailed, reloadPrice } = usePrice()
+  const { plan: currentPlan, provider, subscriptionStatus, subscriptionId, entitlements, failed, syncFailed, retry } = useEntitlements(true)
+  const locale = useLocale()
+  const { plan: quote, paypal, creem, priceFailed, reloadPrice } = usePrice()
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
   const [openedFromUpgradeLink, setOpenedFromUpgradeLink] = useState(false)
@@ -63,7 +64,7 @@ function AccountSettings({ user }: { user: User }) {
   const t = useTranslations('dashboard')
   const common = useTranslations('common')
   const auth = useTranslations('auth')
-  const renderedPlans = usePlanCards(paypalPlan)
+  const renderedPlans = usePlanCards(quote)
 
   useEffect(() => {
     if (subscriptionStatus === 'REFUNDED' || subscriptionStatus === 'APPROVAL_PENDING') return
@@ -80,7 +81,8 @@ function AccountSettings({ user }: { user: User }) {
     if (!subscriptionId || isBillingLoading || !window.confirm(t('settings.confirmCancel'))) return
     setIsBillingLoading(true)
     try {
-      await billingApi.cancelPayPalSubscription(subscriptionId)
+      if (provider === 'creem') await billingApi.updateCreemSubscription(subscriptionId, 'cancel')
+      else await billingApi.cancelPayPalSubscription(subscriptionId)
       retry()
     } catch {
       toast.error(t('settings.cancelFailed'))
@@ -158,12 +160,17 @@ function AccountSettings({ user }: { user: User }) {
     }
   }
 
-  // 用于处理upgradewithpaypal。
-  const handleUpgradeWithPayPal = async () => {
-    if (!paypalPlan || syncFailed || isBillingLoading || currentPlan !== 'free') return
+  const pendingCard = provider === 'creem' && subscriptionStatus === 'APPROVAL_PENDING'
+  const blocked = syncFailed || isBillingLoading || currentPlan !== 'free'
+  // Use the selected provider's verified quote, never an amount from the return URL.
+  const startCheckout = async (method: 'paypal' | 'creem') => {
+    const selected = method === 'creem' ? creem : paypal
+    if (!selected || blocked) return
     setIsBillingLoading(true)
     try {
-      const checkout = await billingApi.createPayPalSubscription(paypalPlan)
+      const checkout = method === 'creem'
+        ? await billingApi.createCreemSubscription(selected, locale)
+        : await billingApi.createPayPalSubscription(selected)
       window.location.href = checkout.approval_url
     } catch (error) {
       reloadPrice()
@@ -174,7 +181,7 @@ function AccountSettings({ user }: { user: User }) {
     }
   }
 
-  const checkoutAmount = formatCheckoutAmount(paypalPlan)
+  const checkoutAmount = formatCheckoutAmount(quote)
   const canChangePassword = user.has_password !== false
 
   return (
@@ -223,13 +230,15 @@ function AccountSettings({ user }: { user: User }) {
           </div>
           {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
           <div className="flex flex-wrap gap-4">
-            {subscriptionId && ['APPROVAL_PENDING', 'APPROVED', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
+            {subscriptionId && !pendingCard && ['APPROVAL_PENDING', 'APPROVED', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
               <button type="button" className="text-red-700 disabled:opacity-50"
                 disabled={isBillingLoading} onClick={cancelSubscription}>
                 {t('settings.cancelSubscription')}
               </button>
             )}
-            {subscriptionStatus !== 'REFUNDED' && (
+            {pendingCard && <button disabled={!creem || blocked} onClick={() => startCheckout('creem')}
+              className="text-blue-700 underline disabled:opacity-50">{t('settings.resumeCheckout')}</button>}
+            {!pendingCard && !['REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
               <button type="button" className="text-blue-700" onClick={() => setIsPlanPickerOpen(true)}>
                 {t('settings.choosePlan')}
               </button>
@@ -430,7 +439,7 @@ function AccountSettings({ user }: { user: User }) {
                        {priceFailed && <button type="button" className="text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
                     <button
                         type="button"
-                        disabled={!paypalPlan || !isPayable || isCurrent || !currentPlan}
+                        disabled={!quote || !isPayable || isCurrent || !currentPlan}
                         onClick={isPayable ? () => setPlanPickerStep('checkout') : undefined}
                         className="mt-8 w-full px-5 py-3 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed"
                         style={{
@@ -514,8 +523,8 @@ function AccountSettings({ user }: { user: User }) {
                       <span className="font-semibold">{checkoutAmount}</span>
                     </div>
                     <div className="flex items-center justify-between gap-6 text-lg font-semibold">
-                      <span>{t('settings.total')}</span>
-                      <span>{checkoutAmount}</span>
+                      <span>{t(creem ? 'settings.taxNote' : 'settings.total')}</span>
+                      {!creem && <span>{checkoutAmount}</span>}
                     </div>
                   </div>
                 </aside>
@@ -535,44 +544,24 @@ function AccountSettings({ user }: { user: User }) {
                     <h3 className="text-[32px] font-semibold" style={{ color: '#0a0b0d', lineHeight: '1.13' }}>
                       {t('settings.paymentMethod')}
                     </h3>
-                    <div
-                      className="mt-5 flex items-center justify-between gap-4 rounded-2xl border px-5 py-4"
-                      style={{ borderColor: 'rgba(91,97,110,0.2)', backgroundColor: '#ffffff' }}
-                    >
-                      <div>
-                        <p className="text-base font-semibold" style={{ color: '#0a0b0d' }}>PayPal</p>
-                        <p className="mt-1 text-sm" style={{ color: '#5b616e' }}>{t('settings.paypalDescription')}</p>
+                    {creem && (
+                      <div className="mt-5 rounded-2xl border border-blue-200 bg-blue-50 p-5">
+                        <p className="font-semibold">{t('settings.cardTitle')}</p>
+                        <p className="mt-1 text-sm text-gray-600">{t('settings.cardDescription')}</p>
+                        <button type="button" onClick={() => startCheckout('creem')} disabled={blocked}
+                          className="mt-4 w-full rounded-full bg-blue-700 px-5 py-4 font-semibold text-white hover:bg-blue-800 disabled:opacity-50">
+                          {isBillingLoading ? t('settings.paypalRedirecting') : t('settings.cardPay')}
+                        </button>
                       </div>
-                      <span className="rounded-full px-3 py-1 text-xs font-semibold" style={{ backgroundColor: '#eef0f3', color: '#0a0b0d' }}>
-                        PayPal
-                      </span>
-                    </div>
+                    )}
+                    {(!creem || paypal) && (
+                      <button type="button" onClick={() => startCheckout('paypal')} disabled={!paypal || blocked}
+                        className={`mt-5 w-full rounded-full border border-blue-700 px-5 py-4 font-semibold disabled:opacity-50 ${creem ? 'text-blue-700 hover:bg-blue-50' : 'bg-blue-700 text-white hover:bg-blue-800'}`}>
+                        {isBillingLoading ? t('settings.paypalRedirecting') : t('settings.paypalPay')}
+                      </button>
+                    )}
+                    {priceFailed && <button type="button" className="mt-4 text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
                   </section>
-
-                   {priceFailed && <button type="button" className="text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
-                    <button
-                    type="button"
-                    onClick={handleUpgradeWithPayPal}
-                    disabled={!paypalPlan || syncFailed || isBillingLoading || currentPlan !== 'free'}
-                    className="mt-8 w-full px-5 py-4 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed disabled:opacity-60"
-                    style={{
-                      borderRadius: '56px',
-                      border: '1px solid #0052ff',
-                      backgroundColor: '#0052ff',
-                      color: '#ffffff',
-                    }}
-                    onMouseEnter={(event) => {
-                      if (event.currentTarget.disabled) return
-                      event.currentTarget.style.backgroundColor = '#578bfa'
-                      event.currentTarget.style.borderColor = '#578bfa'
-                    }}
-                    onMouseLeave={(event) => {
-                      event.currentTarget.style.backgroundColor = '#0052ff'
-                      event.currentTarget.style.borderColor = '#0052ff'
-                    }}
-                  >
-                    {isBillingLoading ? t('settings.paypalRedirecting') : t('settings.paypalPay')}
-                  </button>
                   <RightsLinks />
                 </main>
               </div>

@@ -133,6 +133,8 @@ _PROTECTED_API_PREFIXES = (
 _AUTH_EXEMPT_PATHS = {
     f"{settings.API_STR}/resumes/download",
     f"{settings.API_STR}/billing/paypal/plan",
+    f"{settings.API_STR}/billing/creem/plan",
+    f"{settings.API_STR}/billing/creem/webhook",
     f"{settings.API_STR}/billing/paypal/webhook",
 }
 _SLOW_REQUEST_LOG_MS = 1000.0

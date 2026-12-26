@@ -18,6 +18,7 @@ from app.infra.database import get_db
 from app.models.billing import BillingSubscription
 from app.services.auth.account_deletion import locked_account
 from app.services.entitlements import active_subscription, get_entitlements
+from app.services.creem import paid_period
 from app.services.paypal_payments import billing_status
 from app.services.billing_webhook_service import PayPalWebhookService
 from app.services.paypal_billing_service import (
@@ -42,7 +43,7 @@ class DisplayedPrice(BaseModel):
 
 def _is_subscription_active(status_value: str | None) -> bool:
     """用于判断订阅有效状态。"""
-    return str(status_value or "").upper() in {"ACTIVE", "PAYMENT_FAILED"}
+    return str(status_value or "").upper() in {"ACTIVE", "PAYMENT_FAILED", "SCHEDULED_CANCEL"}
 
 
 def _subscription_status_payload(
@@ -58,6 +59,11 @@ def _subscription_status_payload(
             "is_active": False,
         }
     effective = billing_status(db, subscription)
+    if subscription.provider == "creem" and effective == "ACTIVE":
+        if not paid_period(subscription):
+            effective = "SUSPENDED"
+        elif (subscription.raw_payload or {}).get("scheduled_cancel"):
+            effective = "SCHEDULED_CANCEL"
     return {
         "provider": subscription.provider,
         "subscription_id": subscription.provider_subscription_id,
@@ -84,16 +90,15 @@ def _paypal_checkout_payload(
     }
 
 
-def _open_paypal_subscription(
+def open_subscription(
     db: Session,
     user_id: int,
 ) -> BillingSubscription | None:
-    """用于打开PayPal订阅。"""
+    """Use the same outstanding agreement guard across both checkout providers."""
     return (
         db.query(BillingSubscription)
         .filter(
             BillingSubscription.user_id == user_id,
-            BillingSubscription.provider == "paypal",
             BillingSubscription.status.notin_(_CLOSED),
         )
         .order_by(BillingSubscription.id.desc())
@@ -165,8 +170,10 @@ async def create_paypal_subscription(
         raise HTTPException(409, "price_changed")
     # Serialize new checkout with deletion until the pending agreement is recorded.
     locked_account(db, current_user["id"])
-    existing_subscription = _open_paypal_subscription(db, current_user["id"])
+    existing_subscription = open_subscription(db, current_user["id"])
     if existing_subscription is not None:
+        if existing_subscription.provider != "paypal":
+            raise HTTPException(409, "subscription_already_open")
         if existing_subscription.status != "APPROVAL_PENDING":
             raise HTTPException(409, "paypal_subscription_already_active")
         await sync_paypal_subscription(existing_subscription.provider_subscription_id, current_user, db)

@@ -1,9 +1,9 @@
 {
-  "syncFailed": "无法确认 PayPal 状态。请重试，或取消未完成的订阅。",
+  "syncFailed": "暂时无法确认付款状态，请重试。",
   "supportPayment": "联系客服",
   "renewal": "每月自动续费，直到取消。",
   "priceRetry": "价格暂不可用，点击重试",
-  "checkPending": "向 PayPal 核对未完成的付款",
+  "checkPending": "核对未完成的付款",
   "checkoutRetry": "请核对订阅状态和最新价格后再试。",
   "dashboard": {
     "title": "仪表板"
@@ -41,14 +41,15 @@
     "profileTitle": "个人信息",
     "profileSubtitle": "更新用于简历中的身份信息。",
     "cancelSubscription": "取消订阅",
-    "confirmCancel": "确定取消 PayPal 订阅吗？自动续费将停止，现有 Plus 权益会立即失效。",
+    "confirmCancel": "确定取消订阅吗？自动续费将停止，现有 Plus 权益会立即失效。",
     "cancelFailed": "取消失败，请重试",
     "subscription": {
-      "REFUNDED": "本期已全额退款，Plus 权益已关闭。PayPal 自动续费仍开启。",
+      "REFUNDED": "本期已全额退款，Plus 权益已关闭。请在再次订阅前确认续费状态。",
       "PAYMENT_FAILED": "扣款失败，请检查 PayPal 付款方式。Plus 权益暂时保留。",
       "ACTIVE": "订阅生效中",
-      "APPROVAL_PENDING": "等待 PayPal 确认",
+      "APPROVAL_PENDING": "等待付款确认",
       "CANCELLED": "订阅已取消",
+      "SCHEDULED_CANCEL": "已关闭续费，本期结束前可继续使用。",
       "SUSPENDED": "订阅已暂停",
       "EXPIRED": "订阅已到期"
     },
@@ -64,7 +65,11 @@
     "total": "应付合计",
     "contact": "联系信息",
     "paymentMethod": "支付方式",
-    "paypalDescription": "跳转到 PayPal 完成授权。",
+    "cardTitle": "信用卡或借记卡",
+    "cardDescription": "由 Creem 提供结账服务，付款前会显示适用的税费。",
+    "cardPay": "使用银行卡支付",
+    "taxNote": "最终应付金额以结账页为准",
+    "resumeCheckout": "继续银行卡付款",
     "paypalPay": "使用 PayPal 支付",
     "paypalRedirecting": "跳转中...",
     "passwordTitle": "修改密码",

@@ -76,6 +76,10 @@ class Settings(BaseSettings):
     GOOGLE_OAUTH_CLIENT_SECRET: str = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "")
     GOOGLE_OAUTH_REDIRECT_URI: str = os.getenv("GOOGLE_OAUTH_REDIRECT_URI", "")
 
+    CREEM_MODE: Literal["off", "test", "live"] = "off"
+    CREEM_API_KEY: str = ""
+    CREEM_PRODUCT_ID: str = ""
+    CREEM_WEBHOOK_SECRET: str = ""
     # PayPal Billing
     PAYPAL_CLIENT_ID: str = os.getenv("PAYPAL_CLIENT_ID", "")
     PAYPAL_CLIENT_SECRET: str = os.getenv("PAYPAL_CLIENT_SECRET", "")

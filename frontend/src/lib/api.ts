@@ -242,13 +242,13 @@ export interface Membership {
 }
 
 interface BillingStatus {
-  provider: 'paypal' | null
+  provider: 'paypal' | 'creem' | null
   subscription_id: string | null
   status: string
   is_active: boolean
 }
 
-interface PayPalPlan {
+interface BillingPlan {
   interval: string
   price: string
   currency_code: string
@@ -580,10 +580,33 @@ class BillingAPI {
     return handleApiResponse<BillingStatus>(response)
   }
 
+  // Only a verified monthly quote enables the hosted card checkout.
+  static async getCreemPlan(): Promise<BillingPlan | null> {
+    const response = await apiFetch('/api/billing/creem/plan')
+    const plan = await handleApiResponse<BillingPlan | { enabled: false }>(response)
+    if ('enabled' in plan || plan.interval !== 'MONTH' || plan.currency_code !== 'USD' || !(Number(plan.price) > 0)) return null
+    return plan
+  }
+
+  // The server supplies the product and binds checkout to the signed-in account.
+  static async createCreemSubscription(plan: BillingPlan, locale: string) {
+    const response = await apiFetch('/api/billing/creem/subscriptions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code, locale }),
+    })
+    return handleApiResponse<{ approval_url: string }>(response)
+  }
+
+  // Refresh or cancel only the subscription returned by the account endpoint.
+  static async updateCreemSubscription(id: string, action: 'sync' | 'cancel') {
+    const path = '/api/billing/creem/subscriptions/' + encodeURIComponent(id) + '/' + action
+    return handleApiResponse(await apiFetch(path, { method: 'POST' }))
+  }
+
   // 用于获取paypal套餐。
-  static async getPayPalPlan(): Promise<PayPalPlan> {
+  static async getPayPalPlan(): Promise<BillingPlan> {
     const response = await apiFetch('/api/billing/paypal/plan')
-    const plan = await handleApiResponse<PayPalPlan>(response)
+    const plan = await handleApiResponse<BillingPlan>(response)
     if (plan.interval !== 'MONTH' || plan.currency_code !== 'USD' || !(Number(plan.price) > 0)) {
       throw new Error('invalid_price')
     }
@@ -591,7 +614,7 @@ class BillingAPI {
   }
 
   // 用于创建paypalsubscription。
-  static async createPayPalSubscription(plan: PayPalPlan): Promise<PayPalSubscriptionCheckout> {
+  static async createPayPalSubscription(plan: BillingPlan): Promise<PayPalSubscriptionCheckout> {
     const response = await apiFetch('/api/billing/paypal/subscriptions', {
       method: 'POST',
       headers: {
@@ -669,7 +692,7 @@ export const billingApi = BillingAPI
 export type {
   BillingStatus,
   DigitalHumanConversation,
-  PayPalPlan,
+  BillingPlan,
   PayPalSubscriptionCheckout,
   ResumeUploadJobStatus,
   ResumeContent,

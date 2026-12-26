@@ -1,7 +1,7 @@
 // 登录后从后端读取套餐，查询失败时保持未知状态，避免误报 Free。
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { billingApi, type PayPalPlan } from '@/lib/api'
+import { billingApi, type BillingPlan } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 
 // 设置页每次打开均主动同步待确认订阅，随后重新读取实际权益。
@@ -16,12 +16,21 @@ async function loadMembership(syncReturn: boolean) {
       syncFailed = true
     }
   }
+  if (status?.provider === 'creem' && status.subscription_id && !['CANCELLED', 'EXPIRED'].includes(status.status)) {
+    try {
+      await billingApi.updateCreemSubscription(status.subscription_id, 'sync')
+      status = await billingApi.getStatus()
+    } catch {
+      syncFailed = true
+    }
+  }
   const membership = await billingApi.getEntitlements()
   return {
     ...membership,
     syncFailed,
     subscriptionStatus: status?.status,
-    subscriptionId: status?.provider === 'paypal' ? status.subscription_id : null,
+    provider: status?.provider,
+    subscriptionId: status?.subscription_id,
   }
 }
 
@@ -44,6 +53,7 @@ export function useEntitlements(syncReturn = false) {
   return {
     syncFailed: data?.syncFailed,
     plan: data?.plan,
+    provider: data?.provider,
     subscriptionId: data?.subscriptionId,
     subscriptionStatus: data?.subscriptionStatus,
     entitlements: data?.entitlements,
@@ -52,28 +62,30 @@ export function useEntitlements(syncReturn = false) {
   }
 }
 
-// Keep checkout disabled until the public price has been verified.
+// A failed provider must not prevent checkout with the other provider.
 export function usePrice() {
-  const [plan, setPlan] = useState<PayPalPlan | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [quotes, setQuotes] = useState<{ paypal: BillingPlan | null, creem: BillingPlan | null }>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let active = true
-    setPlan(null)
-    setFailed(false)
-    billingApi.getPayPalPlan()
-      .then(value => { if (active) setPlan(value) })
-      .catch(() => { if (active) setFailed(true) })
+    setQuotes(undefined)
+    Promise.all([
+      billingApi.getPayPalPlan().catch(() => null),
+      billingApi.getCreemPlan().catch(() => null),
+    ]).then(([paypal, creem]) => {
+      if (active) setQuotes({ paypal, creem })
+    })
     return () => { active = false }
   }, [attempt])
-  return { paypalPlan: plan, priceFailed: failed, reloadPrice: () => setAttempt(n => n + 1) }
+  const plan = quotes?.creem ?? quotes?.paypal ?? null
+  const paypal = Number(quotes?.paypal?.price) === Number(plan?.price) ? quotes?.paypal : null
+  return { plan, paypal, creem: quotes?.creem, priceFailed: !!quotes && !plan, reloadPrice: () => setAttempt(n => n + 1) }
 }
 
-// 定价、账户和结账共用相同的在售套餐与 PayPal 价格。
-export function usePlanCards(paypal: PayPalPlan | null) {
+// Share the verified price across plan cards and checkout.
+export function usePlanCards(plan: BillingPlan | null) {
   const t = useTranslations('dashboard.pricing.plans')
-  const price = !paypal ? '—' : paypal.currency_code === 'USD'
-    ? '$' + paypal.price : paypal.price + ' ' + paypal.currency_code
+  const price = plan ? '$' + plan.price : '—'
   return (['free', 'plus'] as const).map(id => ({
     id,
     name: id === 'free' ? 'Free' : 'Plus',

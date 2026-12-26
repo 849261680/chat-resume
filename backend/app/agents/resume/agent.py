@@ -109,6 +109,7 @@ class ResumeAgent:
         list_job_posts_reader: Any = None,
         read_job_post_reader: Any = None,
         visible_modules: Optional[List[str]] = None,
+        locale: str = "zh",
     ) -> AsyncGenerator[ResumeStreamEvent, None]:
         """用于执行一次带工具确认能力的流式简历优化请求。"""
         # 把当前可见模块作为基线写入 content meta，供 show/hide_section 工具读取与改写
@@ -126,6 +127,7 @@ class ResumeAgent:
             "list_job_posts_reader": list_job_posts_reader,
             "read_job_post_reader": read_job_post_reader,
             "visible_modules": visible_modules or [],
+            "locale": locale,
         }
         async for event in self.runtime.run_stream(
             agent=self.definition,

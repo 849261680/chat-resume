@@ -1,4 +1,4 @@
-"""在隔离数据库上启动真实 API，只替换模型 HTTP 服务。"""
+"""在隔离数据库上启动真实 API，模拟模型、邮件和确认卡传输延迟。"""
 import json
 import os
 import sqlite3
@@ -36,6 +36,28 @@ PLAIN_TEXT = "林小禾 lin@example.org\n项目经历\n月桥报表 自动生成
 USAGE = {"prompt_tokens": 100, "completion_tokens": 30, "prompt_cache_hit_tokens": 20, "total_tokens": 130}
 
 
+def inject_edit_tool(chunks, prompt, retry):
+    """先询问具体技术，再根据回答生成一条可审核的工作经历。"""
+    if "Built Python APIs" in prompt:
+        name = "add_bullet"
+        args = {"section": "work_experience", "item_id": "work_qa",
+                "text": "Built Python APIs at Example Labs.", "reason": "Clarify the role."}
+    elif "QA work edit" in prompt:
+        name = "ask_user"
+        args = {"question": "What did you build?", "options": ["Built Python APIs", "Built Go APIs"]}
+    else:
+        return
+    # 第一次故意返回中文，只有收到重写指令后才给英文版本。
+    if not retry and name == "ask_user":
+        args = {"question": "你开发了什么？", "options": ["开发接口", "其他"]}
+    if not retry and name == "add_bullet":
+        args["reason"] = "明确工作职责"
+    function = {"name": name, "arguments": json.dumps(args)}
+    call = {"index": 0, "id": f"call_{name}_{retry}", "type": "function", "function": function}
+    chunks[0]["choices"][0]["delta"] = {"role": "assistant", "tool_calls": [call]}
+    chunks[1]["choices"][0]["finish_reason"] = "tool_calls"
+
+
 class Model(BaseHTTPRequestHandler):
     """仅接受带有完整样本和开源字段定义的解析请求。"""
 
@@ -54,6 +76,11 @@ class Model(BaseHTTPRequestHandler):
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
             {"choices": [], "usage": USAGE},
         ]
+        messages = request["messages"]
+        prompt = str(messages)
+        retry = "Retry this tool in English" in str(messages[-1])
+        if "Reply in English throughout" in prompt and (retry or not any(m["role"] == "tool" for m in messages)):
+            inject_edit_tool(chunks, prompt, retry)
         for chunk in chunks:
             self.wfile.write(("data: " + json.dumps({**base, **chunk}) + "\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
@@ -71,6 +98,7 @@ class Model(BaseHTTPRequestHandler):
         if missing or '"open_source"' not in prompt or self.path != "/chat/completions":
             self.send_error(400, f"Invalid parser request, missing lines: {missing}")
             return
+        SAMPLE["work_experience"][0]["id"] = "work_qa"
         message = {"content": json.dumps(PLAIN if plain else SAMPLE)}
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -92,7 +120,18 @@ def serve():
     with HTTPServer(("127.0.0.1", 0), Model) as server:
         os.environ["DEEPSEEK_API_BASE"] = f"http://127.0.0.1:{server.server_port}"
         Thread(target=server.serve_forever, daemon=True).start()
+        from app.entrypoints.http import resume_agent
         from app.entrypoints.http.auth import password_reset_mailer
+
+        format_event = resume_agent.format_sse_event
+
+        def buffer_preview(payload, *, event_id=None):
+            """模拟代理未及时转发确认卡，保留服务端事件供客户端补读。"""
+            if payload.get("tool_pending"):
+                return ": buffered\n\n"
+            return format_event(payload, event_id=event_id)
+
+        resume_agent.format_sse_event = buffer_preview
 
         def capture(*, email, subject, text):
             """Capture codes only in the disposable test directory."""
@@ -109,6 +148,12 @@ if __name__ == "__main__":
     elif sys.argv[1] == "read":
         with sqlite3.connect(f"file:{ROOT}/test.db?mode=ro", uri=True) as db:
             print(db.execute("SELECT content FROM resumes WHERE id=?", (sys.argv[2],)).fetchone()[0])
+    elif sys.argv[1] == "quota":
+        with sqlite3.connect(f"file:{ROOT}/test.db?mode=ro", uri=True) as db:
+            print(db.execute(
+                "SELECT count(*) FROM billing_usage WHERE feature='monthly_ai' "
+                "AND user_id=(SELECT owner_id FROM resumes WHERE id=?)", (sys.argv[2],)
+            ).fetchone()[0])
     elif sys.argv[1] == "usage":
         with sqlite3.connect(f"file:{ROOT}/test.db?mode=ro", uri=True) as db:
             rows = db.execute(

@@ -232,3 +232,11 @@ test('stream reducer hides ask_user lifecycle tool events', () => {
   assert.equal(reduced.ignoredAskUserToolEvent, true)
   assert.deepEqual(reduced.state.events, [])
 })
+
+// 英文页面不能直接显示后端工具目录的中文名称。
+test('English tool labels use stable ids', async () => {
+  const { toolLabel } = await import('./streamingEventProtocol.ts')
+  const event = { toolId: 'add_bullet', toolName: '新增要点' }
+  assert.equal(toolLabel(event, 'en'), 'Add bullet')
+  assert.equal(toolLabel(event, 'zh'), '新增要点')
+})

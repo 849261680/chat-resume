@@ -656,6 +656,7 @@ def test_resume_turn_context_builder_prepares_profiled_tools_independently():
     context = {
         "resume_content": {"projects": [{"id": "proj_1", "name": "Chat Resume"}]},
         "tool_profile": "read_only",
+        "locale": "en",
     }
 
     pi_context, prompts, config = builder.build_loop_inputs(
@@ -671,6 +672,9 @@ def test_resume_turn_context_builder_prepares_profiled_tools_independently():
         stream_state=state,
     )
 
+    assert "Reply in English" in pi_context.system_prompt
+    assert "question, options, context" in pi_context.system_prompt
+    assert "reason" in pi_context.system_prompt
     assert [tool.name for tool in pi_context.tools] == [
         "ask_user",
         "list_job_posts",
@@ -2897,3 +2901,13 @@ async def test_stream_error_closes_visible_early_tool_call_event():
     assert failed_event["call_id"] == "call_interrupted"
     assert failed_event["tool_id"] == "update_bullet"
     assert failed_event["display_message"] == "peer closed connection"
+
+
+def test_english_tool_copy_checks_generated_fields_only():
+    """英文追问和理由不能切回中文，简历原文和人名允许保留。"""
+    from app.agents.resume.turn_context import needs_english_retry
+
+    assert needs_english_retry("ask_user", {"question": "Which?", "options": ["暂不添加"]})
+    assert needs_english_retry("add_bullet", {"reason": "补充相关经验"})
+    assert not needs_english_retry("add_bullet", {"text": "张三", "reason": "Improve clarity"})
+    assert not needs_english_retry("ask_user", {"question": "Did you work at 北京大学?", "options": ["Yes", "No"]})

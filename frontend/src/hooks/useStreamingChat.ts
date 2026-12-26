@@ -1,7 +1,7 @@
 // 用于提供 hooks/useStreamingChat.ts 模块。
 import { useCallback, useRef, useState } from 'react'
 import { API_BASE_URL } from '@/lib/httpClient'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import { commitCompletedStreamMessage } from './streamingCompletion'
 import { ResumeStreamingClient, ResumeStreamingHttpError } from './resumeStreamingClient'
 import { createStreamingUiSession, type StreamingUiSession } from './streamingUiSession'
@@ -122,6 +122,7 @@ function waitForNextPaint(): Promise<void> {
 // 用于封装流式聊天相关状态和行为。
 export function useStreamingChat(resumeId: number, options: StreamingChatOptions = {}) {
   const t = useTranslations('resume.editor')
+  const locale = useLocale()
   const [isStreaming, setIsStreaming] = useState(false)
   const [currentStreamingMessage, setCurrentStreamingMessage] = useState('')
   const [streamEvents, setStreamEvents] = useState<StreamEvent[]>([])
@@ -153,9 +154,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
   })
 
   // 用于处理send流式消息。
-  const sendStreamingMessage = async (message: string, chatHistory: ChatMessage[] = [], first = false) => {
+  const sendStreamingMessage = async (message: string, chatHistory: ChatMessage[] = [], first = false, followSession?: string) => {
     // 使用 ref 做立即检查，防止并发调用
-    if (!uiSession.beginStreaming()) {
+    if (!followSession && !uiSession.beginStreaming()) {
       debugStreamLog('[useStreamingChat] 已有流式请求进行中，跳过重复调用')
       return
     }
@@ -183,6 +184,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       logStreamPhase('fetch_start', streamStartedAt, clientRequestId)
       for await (const reduced of streamingClient.stream({
             message,
+            locale,
+            followSession,
+            waitingForDecision: () => uiSession.waitingForDecision(),
             resumeId,
             chatHistory: historyToSend,
             visibleModules,
@@ -377,12 +381,22 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
     source = 'unknown',
     feedback?: string,
   ) => {
+    const sid = uiSession.sessionId()
     const result = await uiSession.confirmTool(createStreamingClient(), {
       callId,
       confirmed,
       source,
       feedback,
+    }).catch(() => {
+      onError?.(t('confirmationFailed'))
+      return null
     })
+    if (!result || !sid || sid !== uiSession.sessionId()) return
+    // 重新打开的页面没有原始 SSE 连接，只读跟随已确认的会话。
+    if (!abortControllerRef.current && ['ok', 'duplicate_response'].includes(result.status)) {
+      await sendStreamingMessage('', [], false, sid)
+      return
+    }
     if (result.status === 'resumable') {
       if (result.resumeContent) onResumeUpdate?.(result.resumeContent)
       setStreamEvents([])

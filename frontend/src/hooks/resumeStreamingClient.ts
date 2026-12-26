@@ -9,9 +9,13 @@ export interface ResumeStreamingClientOptions {
   apiBaseUrl?: string
   fallbackToolName: string
   fetchImpl?: ResumeStreamingFetch
+  idleMs?: number
 }
 
 export interface ResumeStreamingRequest {
+  locale?: string
+  followSession?: string
+  waitingForDecision?: () => boolean
   message: string
   resumeId: number
   chatHistory: Array<{ role: string; content: string }>
@@ -59,47 +63,101 @@ export type ResumeStreamingReduction = StreamingSseReduction & {
 }
 
 export class ResumeStreamingClient {
+  private readonly idleMs: number
   private readonly apiBaseUrl: string
   private readonly fallbackToolName: string
   private readonly fetchImpl: ResumeStreamingFetch
 
   constructor(options: ResumeStreamingClientOptions) {
+    this.idleMs = options.idleMs ?? 2500
     this.apiBaseUrl = options.apiBaseUrl || API_BASE_URL
     this.fallbackToolName = options.fallbackToolName
     const fetchImpl = options.fetchImpl || globalThis.fetch
     this.fetchImpl = (input, init) => fetchImpl.call(globalThis, input, init)
   }
 
-  // 用于发送流式消息并按 SSE 帧产出协议规约结果。
+  // 只有首次请求会启动模型，恢复的确认卡只跟随原会话。
   async *stream(request: ResumeStreamingRequest): AsyncGenerator<ResumeStreamingReduction> {
-    const sseSession = createStreamingSseSession(this.fallbackToolName)
-    let lastEventId: string | null = null
-    let replayAttempted = false
-
+    const session = createStreamingSseSession(this.fallbackToolName)
+    let cursor = request.followSession ? `${request.followSession}:0` : null
+    let replay = false
     while (true) {
-      const response = await this.postStream(request, lastEventId)
-      const reader = response.body?.getReader()
-      if (!reader) throw new Error('Response body is null')
-
-      try {
-        const decoder = new TextDecoder()
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          const reductions = sseSession.pushChunk(decoder.decode(value, { stream: true }))
-          for (const reduction of reductions) {
-            if (reduction.nextCursor) lastEventId = reduction.nextCursor
-            yield { ...reduction, replayAttempted }
-            if (reduction.data.done || reduction.data.error) return
-          }
-        }
-      } finally {
-        reader.releaseLock()
+      const response = request.followSession ? null : await this.postStream(request, cursor)
+      for await (const event of this.readEvents(request, session, response, cursor)) {
+        cursor = event.nextCursor ?? cursor
+        yield { ...event, replayAttempted: replay || !!request.followSession }
+        if (event.data.done || event.data.error) return
       }
-
-      if (!lastEventId || replayAttempted) return
-      replayAttempted = true
+      if (!cursor || replay || request.followSession) return
+      replay = true
     }
+  }
+
+  // 保留同一个待读请求，避免超时时重复调用 read 丢掉迟到的事件。
+  private async *readEvents(
+    request: ResumeStreamingRequest, session: ReturnType<typeof createStreamingSseSession>,
+    response: Response | null, cursor: string | null,
+  ): AsyncGenerator<StreamingSseReduction> {
+    const reader = response?.body?.getReader()
+    if (response && !reader) throw new Error('Response body is null')
+    const decoder = new TextDecoder()
+    let read = reader?.read()
+    let watching = !!request.followSession
+    let initial = !reader
+    let lastProgress = Date.now()
+    try {
+      while (!request.signal?.aborted) {
+        const chunk = initial ? null : await this.waitForChunk(read, watching && !!cursor)
+        initial = false
+        if (chunk) read = undefined
+        if (chunk?.done) return
+        const events = chunk
+          ? session.pushChunk(decoder.decode(chunk.value, { stream: true }))
+          : await this.catchUp(request, session, cursor!)
+        if (events.length || request.waitingForDecision?.()) lastProgress = Date.now()
+        if (Date.now() - lastProgress > 120000) throw new Error('Session timed out')
+        for (const event of events) {
+          cursor = event.nextCursor ?? cursor
+          watching ||= event.protocolEvent?.type === 'tool_call' || !!event.pendingToolCallId
+          yield event
+        }
+        if (chunk) read = reader?.read()
+      }
+    } finally {
+      if (read) void reader?.cancel().catch(() => undefined)
+      reader?.releaseLock()
+    }
+  }
+
+  // 仅在工具流静默时补读。恢复标签没有实时连接，首次直接读取。
+  private async waitForChunk(read: Promise<ReadableStreamReadResult<Uint8Array>> | undefined, watch: boolean) {
+    if (read && !watch) return read
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), this.idleMs) })
+    try {
+      return await (read ? Promise.race([read, timeout]) : timeout)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // 用独立的只读请求补齐缺失事件，不能重发聊天或确认请求。
+  private async catchUp(
+    request: ResumeStreamingRequest, session: ReturnType<typeof createStreamingSseSession>, cursor: string,
+  ): Promise<StreamingSseReduction[]> {
+    if (request.waitingForDecision?.()) return []
+    const path = `/api/ai/chat/stream-events?resume_id=${request.resumeId}&cursor=${encodeURIComponent(cursor)}`
+    const response = await this.fetchImpl(apiUrl(path, this.apiBaseUrl), {
+      method: 'GET', credentials: 'include', cache: 'no-store', signal: request.signal,
+    }).catch(error => {
+      if (request.signal?.aborted) throw error
+      return null
+    })
+    // 补读服务暂时不可用时保留原连接，由进度超时限制重试。
+    if (!response || response.status >= 500 || response.status === 429) return []
+    if (!response.ok) throw new ResumeStreamingHttpError(response.status, 'Could not sync changes')
+    const events: Record<string, unknown>[] = await response.json()
+    return events.map(event => session.reduceData(event)).filter(event => event !== null)
   }
 
   // 用于读取后端持久化的待确认工具动作。
@@ -177,6 +235,7 @@ export class ResumeStreamingClient {
       headers,
       body: JSON.stringify({
         message: request.message,
+        locale: request.locale,
         resume_id: request.resumeId,
         chat_history: request.chatHistory,
         visible_modules: request.visibleModules,

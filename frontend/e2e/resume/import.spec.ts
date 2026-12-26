@@ -8,7 +8,7 @@ const dir = process.env.RESUME_E2E_DIR
 test.skip(!dir, '请用 bash e2e/resume/run.sh 启动隔离服务')
 
 // 从独立连接读取 SQLite，或从下载文件中提取文字。
-function inspect(mode: 'read' | 'pdf' | 'usage', path: string) {
+function inspect(mode: 'read' | 'pdf' | 'usage' | 'quota', path: string) {
   return execFileSync('python', ['e2e/resume/fixture.py', mode, path], { encoding: 'utf8' })
 }
 
@@ -131,6 +131,7 @@ test('English onboarding consumes one analysis across two reloads', async ({ pag
   const analysis = page.waitForResponse(r => r.url().endsWith('/api/ai/chat/stream') && r.request().method() === 'POST')
   await page.getByRole('button', { name: 'Start analysis' }).click()
   const response = await analysis
+  expect(response.request().postDataJSON().locale).toBe('en')
   expect(response.request().postDataJSON().message).toMatch(/^Analyze/)
   expect(response.request().postDataJSON().message).toContain('Reply in English')
   await response.finished()
@@ -145,3 +146,39 @@ test('English onboarding consumes one analysis across two reloads', async ({ pag
   await expect(page.getByText('Analyzed', { exact: true }).filter({ visible: true }).first()).toBeVisible()
   expect(JSON.parse(inspect('read', id)).job_application.target_title).toBe('Backend Engineer')
 })
+
+// 验证英文后续对话从工具预览到落库无需刷新，也不重复扣消息额度。
+async function reviewEdit(page: Page, reopen: boolean) {
+  test.setTimeout(60000)
+  const id = await upload(page, 'sample.pdf')
+  await page.goto('/en/resume/' + id + '/edit')
+  const input = page.getByPlaceholder('Type a message...')
+  await input.fill('QA work edit')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByText('What did you build?').first()).toBeVisible({ timeout: 15000 })
+  await expect(page.getByRole('button', { name: /Built Go APIs/ })).toBeVisible()
+  const synced = page.waitForResponse(r => r.url().includes('/api/ai/chat/stream-events?') && r.ok())
+  const stream = page.waitForRequest(r => r.url().endsWith('/api/ai/chat/stream') && r.method() === 'POST')
+  await page.getByRole('button', { name: /Built Python APIs/ }).click()
+  expect((await stream).postDataJSON().locale).toBe('en')
+  const accept = page.getByRole('button', { name: 'Accept change' })
+  await expect(accept).toBeEnabled({ timeout: 15000 })
+  await synced
+  await expect(page.getByText('Add bullet', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Clarify the role.').first()).toBeVisible()
+  const bullet = 'Built Python APIs at Example Labs.'
+  expect(inspect('read', id)).not.toContain(bullet)
+  const review = reopen ? await page.context().newPage() : page
+  if (reopen) await review.goto(page.url())
+  const confirm = review.getByRole('button', { name: 'Accept change' })
+  await confirm.click()
+  await expect(confirm).toHaveCount(0, { timeout: 15000 })
+  await expect(review.getByPlaceholder('Type a message...')).toBeEnabled({ timeout: 15000 })
+  await expect(review.locator('.preview-panel')).toContainText(bullet)
+  const work = JSON.parse(inspect('read', id)).work_experience[0]
+  expect(work.highlights).toEqual([expect.objectContaining({ text: bullet })])
+  expect(Number(inspect('quota', id))).toBe(2)
+}
+
+test('English edit is reviewed and saved in one tab', async ({ page }) => reviewEdit(page, false))
+test('English edit can be accepted from a restored tab', async ({ page }) => reviewEdit(page, true))

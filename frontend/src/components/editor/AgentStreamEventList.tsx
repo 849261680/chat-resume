@@ -2,7 +2,8 @@
 'use client'
 
 import { CheckIcon, XMarkIcon } from '@heroicons/react/24/outline'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
+import { toolLabel } from '@/hooks/streamingEventProtocol'
 import { useRef } from 'react'
 
 import { AgentToolActivity } from '@/components/editor/AgentToolActivity'
@@ -216,6 +217,7 @@ function ToolPendingDiffCard({
   onConfirmTool?: (callId: string, confirmed: boolean, source: string) => void
   onRetryToolWithFeedback?: (callId: string, feedback: string) => void
 }) {
+  const locale = useLocale()
   const feedbackRef = useRef<HTMLTextAreaElement>(null)
 
   // 用于读取非受控反馈框内容，避免每个按键触发编辑页重渲染。
@@ -227,7 +229,7 @@ function ToolPendingDiffCard({
   return (
     <div className="mb-2 rounded-2xl border border-gray-200 bg-white overflow-hidden text-xs shadow-sm">
       <div className="px-4 py-3 bg-white flex items-center gap-2 border-b border-gray-200">
-        <span className="font-medium text-gray-900">{event.toolName}</span>
+        <span className="font-medium text-gray-900">{toolLabel(event, locale)}</span>
         <span className="ml-auto" />
         {isActivePending ? (
           <div className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse flex-shrink-0" />
@@ -281,10 +283,11 @@ function ToolDecisionDiffCard({
   event: ToolDecisionEvent
   isConfirmed: boolean
 }) {
+  const locale = useLocale()
   return (
     <div className="mb-2 rounded-2xl border border-gray-200 bg-white overflow-hidden text-xs shadow-sm">
       <div className="px-4 py-3 flex items-center gap-2 bg-white border-b border-gray-200">
-        <span className="font-medium text-gray-900">{event.toolName}</span>
+        <span className="font-medium text-gray-900">{toolLabel(event, locale)}</span>
         <span className="ml-auto" />
         {isConfirmed ? (
           <CheckIcon className="h-3.5 w-3.5 flex-shrink-0 text-green-500" />

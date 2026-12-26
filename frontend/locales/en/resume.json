@@ -110,6 +110,7 @@
     "clearMessages": "Clear messages",
     "clearingMessages": "Clearing",
     "expired": "Expired",
+    "confirmationFailed": "Could not confirm the change. Check your connection and try again.",
     "authExpired": "Your session has expired. Please log in again.",
     "thinking": "Thinking",
     "messagePlaceholder": "Type a message...",

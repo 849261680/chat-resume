@@ -154,6 +154,17 @@ class ResumeAgentSseStreamServiceTests(unittest.IsolatedAsyncioTestCase):
             session_id=session.id,
             payload={"content": "断线后补发"},
         )
+        from app.entrypoints.http.resume_agent import read_stream_events
+        from fastapi import HTTPException, Response
+        response = Response()
+        cursor = f"{session.id}:{first.sequence}"
+        events = read_stream_events(response, cursor, self.resume.id, {"id": self.user.id}, self.db)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual([e["event_id"] for e in events], [f"{session.id}:{second.sequence}"])
+        for uid, rid in [(self.user.id + 1, self.resume.id), (self.user.id, self.resume.id + 1)]:
+            with self.assertRaises(HTTPException) as denied:
+                read_stream_events(response, cursor, rid, {"id": uid}, self.db)
+            self.assertEqual(denied.exception.status_code, 404)
         service = ResumeAgentStreamService(self.db)
 
         replayed = service.replay_stream_events(

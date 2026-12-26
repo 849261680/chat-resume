@@ -115,3 +115,66 @@ test('streaming client calls the default browser fetch with a window receiver', 
     globalThis.fetch = originalFetch
   }
 })
+
+// 模拟服务端已发布确认卡，但浏览器只收到工具开始事件的情况。
+test('idle stream catches up without replaying a mutation or duplicating delayed events', { timeout: 2500 }, async () => {
+  let live
+  const requests = []
+  const call = { event_id: 's:1', event_type: 'tool_call', call_id: 'c', tool_id: 'add_bullet' }
+  const pending = { ...call, event_id: 's:2', event_type: 'tool_pending', tool_pending: true }
+  const done = { event_id: 's:3', done: true, resume_content: { summary: 'Saved' } }
+  const frame = data => new TextEncoder().encode('data: ' + JSON.stringify(data) + '\n\n')
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool', idleMs: 15,
+    async fetchImpl(url, init) {
+      requests.push({ url, init })
+      if (init.method === 'POST') return new Response(new ReadableStream({
+        start(controller) { live = controller; live.enqueue(frame(call)) },
+      }))
+      if (requests.length === 2) return new Response(null, { status: 503 })
+      return Response.json(url.endsWith('s%3A1') ? [pending] : [done])
+    },
+  })
+  const ids = []
+  for await (const event of client.stream({ message: 'Add it', resumeId: 7, locale: 'en' })) {
+    ids.push(event.nextCursor)
+    if (event.nextCursor === 's:2') live.enqueue(frame(pending))
+    if (ids.length > 4) break
+  }
+  assert.deepEqual(ids, ['s:1', 's:2', 's:3'])
+  assert.equal(requests.filter(r => r.init.method === 'POST').length, 1)
+  assert.equal(JSON.parse(requests[0].init.body).locale, 'en')
+})
+
+// 新标签恢复旧会话时只能读取已有事件。
+test('restored confirmation follows its original session without starting another run', async () => {
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool',
+    async fetchImpl(url, init) {
+      assert.equal(init.method, 'GET')
+      assert.match(url, /cursor=s%3A0$/)
+      return Response.json([{ event_id: 's:2', done: true, resume_content: { saved: true } }])
+    },
+  })
+  const stream = client.stream({ resumeId: 7, followSession: 's' })
+  assert.equal((await stream.next()).value.data.resume_content.saved, true)
+  await stream.return()
+})
+
+// 正常收到终帧时让浏览器读完 HTTP 响应，不提前取消请求。
+test('a live terminal frame releases the stream without cancelling the response', async () => {
+  let cancelled = false
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool',
+    async fetchImpl() {
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode('data: {"done":true}\n\n')) },
+        cancel() { cancelled = true },
+      }))
+    },
+  })
+  const stream = client.stream({ resumeId: 7 })
+  assert.equal((await stream.next()).value.data.done, true)
+  await stream.return()
+  assert.equal(cancelled, false)
+})

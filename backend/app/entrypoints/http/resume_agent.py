@@ -6,9 +6,9 @@
 
 import logging
 from time import perf_counter
-from typing import cast
+from typing import Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -78,6 +78,7 @@ class ChatRequest(BaseModel):
     chat_history: list = []  # 聊天历史，可选
     visible_modules: list[str] = []
     agent_type: str = "resume"
+    locale: Literal["en", "zh"] = "zh"
     is_interview: bool = False  # 兼容旧前端字段；面试主链路已迁移到 /api/interviews
 
 
@@ -153,6 +154,7 @@ async def chat_with_resume_stream(
         chat_history=cast(list[dict[str, str]], chat_request.chat_history),
         visible_modules=chat_request.visible_modules,
         agent_type=chat_request.agent_type,
+        locale=chat_request.locale,
         is_interview=chat_request.is_interview,
     )
     ResumeAgentStreamService.ensure_stream_supported(stream_input)
@@ -193,7 +195,7 @@ async def chat_with_resume_stream(
             replay_stream(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
                 "Access-Control-Allow-Origin": "*",
                 "Access-Control-Allow-Headers": "*",
@@ -278,12 +280,35 @@ async def chat_with_resume_stream(
         generate_stream(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Headers": "*",
         },
     )
+
+
+@router.get("/chat/stream-events")
+def read_stream_events(
+    response: Response,
+    cursor: str,
+    resume_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    """仅补读当前用户和简历已落库的事件，不触发模型或扣除额度。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    parsed = parse_sse_event_id(cursor)
+    if not parsed:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+    session_id, sequence = parsed
+    session = AgentSessionStore(db).get_session(session_id)
+    if not session or session.resume_id != resume_id or session.user_id != current_user["id"]:
+        raise HTTPException(status_code=404, detail="Session not found")
+    events = ResumeAgentStreamService(db).replay_stream_events(
+        session_id=session_id, user_id=current_user["id"], after_sequence=sequence,
+    )
+    return [public_resume_stream_event(event) for event in events]
 
 
 @router.get("/chat/pending-confirmation")

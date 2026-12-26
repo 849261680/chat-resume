@@ -2,55 +2,81 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
+  workflow_dispatch:
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
     name: Backend tests & type check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     defaults:
       run:
         working-directory: backend
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          cache-dependency-glob: backend/uv.lock
 
       - name: Set up Python
         run: uv python install 3.11
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
+
+      - name: Migrate an empty PostgreSQL database
+        env:
+          DATABASE_URL: postgresql+psycopg2://postgres:ci-postgres@127.0.0.1:5432/postgres
+        run: uv run --no-sync alembic upgrade head
 
       - name: Run tests
         env:
           DATABASE_URL: sqlite:///./chat_resume_test.db
-          SECRET_KEY: ci-test-secret-key
+          SECRET_KEY: ci-local-only-test-key-not-for-production
           FRONTEND_URL: http://localhost:3000
           BACKEND_CORS_ORIGINS: http://localhost:3000
-        run: uv run python -m pytest tests -q --tb=short
+        run: uv run --no-sync python -m pytest tests -q --tb=short
 
       - name: Type check
-        run: uv run basedpyright
+        run: uv run --no-sync basedpyright
 
   frontend:
     name: Frontend type check & build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -61,6 +87,11 @@ jobs:
 
       - name: Type check
         run: npm run type-check
+
+      - name: Test frontend modules and server-side HTTP client
+        run: |
+          npm test
+          npm run check:http-client-no-window
 
       - name: Build
         env:
@@ -76,25 +107,26 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3000/en -o /dev/null
-          BASE_URL=http://127.0.0.1:3000 npm run e2e -- landing-no-js.spec.ts i18n.spec.ts
+          BASE_URL=http://127.0.0.1:3000 npm run e2e -- landing-no-js.spec.ts i18n.spec.ts proxy.spec.ts
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          cache-dependency-glob: backend/uv.lock
 
       - name: Install API and PDF export dependencies
         working-directory: backend
         run: |
           uv python install 3.11
-          uv sync --extra dev
-          uv run python -m playwright install --only-shell chromium
+          uv sync --locked --extra dev
+          uv run --no-sync python -m playwright install --only-shell chromium
 
       - name: Check resume upload, persistence, preview and PDF export
         run: bash e2e/resume/run.sh
 
       - name: Keep browser evidence on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-failure
           path: frontend/test-results/

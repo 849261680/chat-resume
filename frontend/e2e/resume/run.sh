@@ -4,10 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 RESUME_E2E_DIR=$(mktemp -d)
 export RESUME_E2E_DIR
+export NEXT_PUBLIC_API_URL=http://127.0.0.1:18080
 export BASE_URL=http://127.0.0.1:13000
 export FRONTEND_URL=$BASE_URL BACKEND_CORS_ORIGINS=$BASE_URL
 export DATABASE_URL="sqlite:///$RESUME_E2E_DIR/test.db" UPLOAD_DIR="$RESUME_E2E_DIR/uploads"
-export SECRET_KEY=isolated-test-key DEEPSEEK_API_KEY=fixture OPENAI_AGENTS_PROVIDER=deepseek
+export SECRET_KEY=isolated-resume-e2e-test-only-signing-key DEEPSEEK_API_KEY=fixture OPENAI_AGENTS_PROVIDER=deepseek
 export RESUME_PARSER_PROVIDER=deepseek OPENAI_AGENTS_MODEL=deepseek-flash
 export PATH="$PWD/../backend/.venv/bin:$PATH"
 

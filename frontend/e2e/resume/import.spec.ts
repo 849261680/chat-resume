@@ -89,7 +89,7 @@ test('上传 PDF 后开源贡献与普通项目在编辑、保存及导出后仍
   checkRecord(id, 'Taylor Example')
   await page.goto('/zh/resume/' + id + '/edit')
   await checkPreview(page, 'Taylor Example')
-  const download = page.waitForEvent('download')
+  const download = page.waitForEvent('download', { timeout: 30000 })
   await page.getByRole('button', { name: '导出 PDF' }).click()
   const path = info.outputPath('result.pdf')
   await (await download).saveAs(path)

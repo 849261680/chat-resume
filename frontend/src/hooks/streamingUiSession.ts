@@ -183,6 +183,7 @@ export class StreamingUiSession {
   ): Promise<RestoredPendingConfirmation | null> {
     if (this.locked) return null
     const pending = await client.restorePendingConfirmation(resumeId)
+    if (this.locked) return null
     const action = pending?.action
     if (!pending?.sessionId || !action?.call_id) return null
     this.currentSessionId = pending.sessionId
@@ -198,6 +199,11 @@ export class StreamingUiSession {
         diffItems: normalizeDiffItems(action.diff_items),
       },
     }
+  }
+
+  // 等待用户选择时无须补读，提交后立即恢复进度检查。
+  waitingForDecision(): boolean {
+    return Object.keys(this.pendingToolTimings).some(id => !this.confirmingToolCalls.has(id))
   }
 
   // 用于提交工具确认并处理重复点击与可恢复 session。
@@ -228,6 +234,9 @@ export class StreamingUiSession {
       confirmed: params.confirmed,
       source: params.source,
       feedback: cleanFeedback,
+    }).catch(error => {
+      this.confirmingToolCalls.delete(params.callId)
+      throw error
     })
     if (body.duplicate) return this.handleDuplicateResponse(params, fetchStartedAt)
     this.logConfirmationResponse(params, body, fetchStartedAt, clickedAt, cleanFeedback)

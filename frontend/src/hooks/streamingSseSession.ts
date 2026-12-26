@@ -28,6 +28,7 @@ export function createStreamingSseSession(fallbackToolName: string) {
 // 用于保存 SSE buffer、cursor 和 StreamEvent reducer 状态。
 class StreamingSseSession {
   private buffer = ''
+  private readonly seen = new Set<string>()
   private pendingSseEventId: string | null = null
   private protocolState = createStreamProtocolState()
   private readonly fallbackToolName: string
@@ -50,7 +51,10 @@ class StreamingSseSession {
         continue
       }
       if (parsed.type !== 'data') continue
-      reductions.push(this.reduceData(parsed.value))
+      const cursor = resolveStreamCursor(parsed.value, this.pendingSseEventId)
+      this.pendingSseEventId = null
+      const event = this.reduceData(parsed.value, cursor)
+      if (event) reductions.push(event)
     }
     return reductions
   }
@@ -60,10 +64,11 @@ class StreamingSseSession {
     return this.protocolState
   }
 
-  private reduceData(data: Record<string, unknown>): StreamingSseReduction {
+  // 补读与实时流共享去重记录，但不能覆盖尚未接收完整的 SSE 帧。
+  reduceData(data: Record<string, unknown>, nextCursor = resolveStreamCursor(data, null)): StreamingSseReduction | null {
+    if (nextCursor && this.seen.has(nextCursor)) return null
+    if (nextCursor) this.seen.add(nextCursor)
     const previousEvents = this.protocolState.events
-    const nextCursor = resolveStreamCursor(data, this.pendingSseEventId)
-    this.pendingSseEventId = null
     const reduced = reduceStreamSsePayload(
       this.protocolState,
       data,

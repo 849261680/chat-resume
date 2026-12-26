@@ -78,6 +78,7 @@ class ResumeAgentHarness:
         list_job_posts_reader=None,
         read_job_post_reader=None,
         visible_modules: list[str] | None = None,
+        locale: str = "zh",
     ) -> AsyncIterator[ResumeStreamEvent]:
         """用于驱动简历 Agent 流式运行并同步写入会话事件。"""
         final_content_parts: list[str] = []
@@ -86,6 +87,8 @@ class ResumeAgentHarness:
 
         try:
             agent_kwargs: dict[str, Any] = {"user_id": user_id}
+            if self._agent_accepts_kwarg(agent, "locale"):
+                agent_kwargs["locale"] = locale
             if resume_id is not None:
                 agent_kwargs["resume_id"] = resume_id
             supports_list_reader = self._agent_accepts_kwarg(

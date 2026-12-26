@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -23,6 +25,15 @@ from app.agents.resume.message_conversion import (
     resume_chat_history_to_messages,
 )
 from app.runtime.openai_agents_adapter import build_openai_agents_loop_config
+
+
+def needs_english_retry(tool: str, params: dict[str, Any]) -> bool:
+    """检查生成的选项和解释，允许英文句子内引用中文专名。"""
+    fields = [params.get("reason")]
+    if tool == "ask_user":
+        fields = [params.get("question"), params.get("context"), *(params.get("options") or [])]
+    return any(re.match(r"^[^A-Za-z一-龥]*[一-龥]", str(value or "")) for value in fields)
+
 
 class ResumeTurnContextBuilder:
     """用于按 Pi Harness 的 turn-state 边界准备模型上下文和工具。"""
@@ -55,6 +66,14 @@ class ResumeTurnContextBuilder:
         context["available_tool_names"] = self.tool_names_from_schemas(tools_schema)
         prompt_context = agent.prompt_context_builder(context)
         system_prompt = agent.prompt_spec.render(**prompt_context)
+        if context.get("locale") == "en":
+            system_prompt += (
+                "\nReply in English throughout this turn, even if prior messages or tool outputs are Chinese. "
+                "Use English for all user-facing tool arguments including ask_user question, options, context "
+                "and every edit reason. Keep names and quoted facts intact. Respect explicit requests for "
+                "other resume languages. When enough facts are known, propose the edit directly. "
+                "The edit card requests approval, so never use ask_user to confirm the same change first."
+            )
         tools = self.build_tools(
             agent=agent,
             tools_schema=tools_schema,
@@ -145,6 +164,10 @@ class ResumeTurnContextBuilder:
         ) -> AgentToolResult:
             """用于执行一次 SDK 原生工具调用。"""
             stream_state["tool_call_count"] += 1
+            if context.get("locale") == "en" and needs_english_retry(tool_name, params):
+                message = "Retry this tool in English. Rewrite question, options, context and reason in English."
+                error = {"success": False, "recoverable": True, "message": message}
+                return AgentToolResult(content=[TextContent(text=json.dumps(error))], details=error)
             if tool_name in agent.auto_execute_tool_names:
                 return await self.tool_stage.execute_tool_result(
                     agent=agent,
@@ -180,6 +203,8 @@ class ResumeTurnContextBuilder:
         ) -> bool:
             """用于把 SDK needs_approval 接入现有 dry-run 预览。"""
             if tool_name in agent.auto_execute_tool_names:
+                return False
+            if context.get("locale") == "en" and needs_english_retry(tool_name, params):
                 return False
             async with lock:
                 return await self.tool_stage.prepare_sdk_tool_approval(

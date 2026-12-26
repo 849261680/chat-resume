@@ -50,6 +50,7 @@ class ResumeAgentStreamInput:
     visible_modules: list[str] = field(default_factory=list)
     agent_type: str = "resume"
     is_interview: bool = False
+    locale: str = "zh"
 
 
 class ResumeAgentRunOrchestrator:
@@ -297,6 +298,7 @@ class ResumeAgentRunOrchestrator:
         event_stream = harness.run_resume_stream(
             session_id=session_id,
             agent=self.agent_factory(),
+            locale=request.locale,
             user_message=request.message,
             resume_content=resume_content,
             conversation_history=conversation_history,

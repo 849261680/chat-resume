@@ -112,3 +112,14 @@ test('streaming UI session guards duplicate confirmation and resumes paused sess
   assert.equal(warnMessages.length, 1)
   assert.equal(debugMessages.some(([message]) => message === '[confirmTool] duplicate click ignored'), true)
 })
+
+// 网络失败后允许用户手动重试，不重复提交已在途的决定。
+test('failed confirmation releases its lock for a manual retry', async () => {
+  const session = createStreamingUiSession()
+  session.setSessionId('s')
+  const decision = { callId: 'c', confirmed: true, source: 'test' }
+  const fail = { async confirmTool() { throw new Error('offline') } }
+  await assert.rejects(session.confirmTool(fail, decision), /offline/)
+  const client = { async confirmTool() { return { ok: true } } }
+  assert.equal((await session.confirmTool(client, decision)).status, 'ok')
+})

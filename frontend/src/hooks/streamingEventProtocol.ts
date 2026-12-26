@@ -523,3 +523,11 @@ function reduceToolDecision(
     decisionToolCallId: decision.callId,
   }
 }
+
+// 英文卡片与活动状态使用稳定的工具标识，保留其他语言的展示名。
+export function toolLabel(event: { toolId?: string; toolName: string }, locale: string): string {
+  if (locale !== 'en') return event.toolName
+  const id = event.toolId || event.toolName
+  if (/[一-龥]/.test(id)) return 'Resume edit'
+  return id.charAt(0).toUpperCase() + id.slice(1).replace(/_/g, ' ')
+}

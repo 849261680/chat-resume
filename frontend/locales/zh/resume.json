@@ -110,6 +110,7 @@
     "clearMessages": "清空消息",
     "clearingMessages": "清空中",
     "expired": "已失效",
+    "confirmationFailed": "确认请求未完成，请检查网络并重试。",
     "authExpired": "认证已过期，请重新登录",
     "thinking": "思考中",
     "messagePlaceholder": "输入消息...",

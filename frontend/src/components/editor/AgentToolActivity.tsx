@@ -2,7 +2,8 @@ import {
   CheckCircleIcon,
   XCircleIcon,
 } from '@heroicons/react/24/outline'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
+import { toolLabel } from '@/hooks/streamingEventProtocol'
 
 import type { StreamEvent } from '@/hooks/useStreamingChat'
 
@@ -14,6 +15,7 @@ export function AgentToolActivity({
   event: ToolActivityEvent
   live?: boolean
 }) {
+  const locale = useLocale()
   const t = useTranslations('resume.editor')
   const isResult = event.type === 'tool_result'
   const isFailed = event.type === 'tool_failed'
@@ -31,7 +33,7 @@ export function AgentToolActivity({
         )}
         <span className="font-semibold text-[#0a0b0d]">{title}</span>
         <code className="min-w-0 truncate font-mono text-[#3f4654]">
-          {event.toolName}
+          {toolLabel(event, locale)}
         </code>
       </div>
     </div>

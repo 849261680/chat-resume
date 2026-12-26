@@ -364,7 +364,7 @@ class TestAuth:
         assert forgot_resp.status_code == 200
         assert forgot_resp.json()["message"]
         assert len(mailer.reset_links) == 1
-        token = parse_qs(urlparse(mailer.reset_links[0]).query)["token"][0]
+        token = parse_qs(urlparse(mailer.reset_links[0]).fragment)["token"][0]
 
         reset_resp = client.post(
             "/api/auth/reset-password",
@@ -405,7 +405,7 @@ class TestAuth:
         monkeypatch.setattr(auth_routes, "password_reset_mailer", mailer)
         _register(client, "reuse_reset@example.com", password="oldpass123")
         client.post("/api/auth/forgot-password", json={"email": "reuse_reset@example.com"})
-        token = parse_qs(urlparse(mailer.reset_links[0]).query)["token"][0]
+        token = parse_qs(urlparse(mailer.reset_links[0]).fragment)["token"][0]
         first_resp = client.post(
             "/api/auth/reset-password",
             json={"token": token, "password": "newpass123"},
@@ -4942,3 +4942,33 @@ def test_login_throttle(client, monkeypatch):
     assert attempt("two@example.com").status_code == 401
     clock.time = lambda: 901
     assert attempt("one@example.com").status_code == 401
+
+
+def test_resend_reset_delivery(client, monkeypatch):
+    """校验发件地址、私有令牌位置、服务失败时的统一响应。"""
+    from unittest.mock import patch
+    import httpx
+    from app.infra.config import settings
+
+    address = "test-reset@example.com"
+    _register(client, address)
+    monkeypatch.setattr(settings, "PASSWORD_RESET_SMTP_HOST", "")
+    monkeypatch.setattr(settings, "PASSWORD_RESET_EMAIL_FROM", "no-reply@mail.example.com")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_synthetic")
+    assert client.get("/api/auth/password-reset-status").json()["available"]
+    with patch("httpx.post") as post:
+        post.return_value = httpx.Response(200, json={"id": "test"}, request=httpx.Request("POST", "https://api.resend.com/emails"))
+        success = client.post("/api/auth/forgot-password", json={"email": address})
+        assert post.call_args.args == ("https://api.resend.com/emails",)
+        assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer re_synthetic"
+        payload = post.call_args.kwargs["json"]
+        assert payload["to"] == [address]
+        assert payload["from"] == settings.PASSWORD_RESET_EMAIL_FROM
+        assert "/reset-password#token=" in payload["text"]
+        assert "?token=" not in payload["text"]
+        post.side_effect = httpx.ConnectError("unavailable")
+        failed = client.post("/api/auth/forgot-password", json={"email": address})
+        other = client.post("/api/auth/forgot-password", json={"email": "other@example.com"})
+        assert post.call_count == 2
+        assert success.status_code == failed.status_code == other.status_code == 200
+        assert success.json() == failed.json() == other.json()

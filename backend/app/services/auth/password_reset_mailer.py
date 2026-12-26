@@ -6,6 +6,8 @@ import ssl
 import smtplib
 from email.message import EmailMessage
 
+import httpx
+
 from app.infra.config import Settings, settings
 
 
@@ -19,19 +21,38 @@ class SettingsPasswordResetMailer:
     @property
     def available(self) -> bool:
         """未配置可信发件地址和安全通道时禁止签发链接。"""
-        return bool(
+        sender = self.config.PASSWORD_RESET_EMAIL_FROM.strip()
+        if "@" not in sender or sender.endswith(".local"):
+            return False
+        if self.config.deployed and not self.config.FRONTEND_URL.startswith("https://"):
+            return False
+        return bool(self.config.RESEND_API_KEY.strip() or (
             self.config.PASSWORD_RESET_SMTP_HOST.strip()
-            and self.config.PASSWORD_RESET_EMAIL_FROM.strip()
-            and not self.config.PASSWORD_RESET_EMAIL_FROM.endswith(".local")
             and (self.config.PASSWORD_RESET_SMTP_TLS or not self.config.deployed)
-        )
+        ))
 
     def send_password_reset(self, *, email: str, reset_link: str) -> None:
         """禁止将重置凭据作为邮件发送失败的回退输出。"""
         if not self.available:
             raise RuntimeError("password_reset_unavailable")
         message = self._build_message(email=email, reset_link=reset_link)
+        if self.config.RESEND_API_KEY.strip():
+            self._send_resend(message)
+            return
         self._send_message(message)
+
+    def _send_resend(self, message: EmailMessage) -> None:
+        """用 HTTPS 发信，拒绝重定向和没有投递编号的响应。"""
+        response = httpx.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {self.config.RESEND_API_KEY.strip()}"},
+            json={"from": str(message["From"]), "to": [str(message["To"])],
+                  "subject": str(message["Subject"]), "text": message.get_content()},
+            timeout=10,
+        )
+        response.raise_for_status()
+        if not response.json().get("id"):
+            raise RuntimeError("password_reset_delivery_failed")
 
     def _build_message(self, *, email: str, reset_link: str) -> EmailMessage:
         """用于构造密码重置邮件正文。"""

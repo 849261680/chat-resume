@@ -203,6 +203,7 @@ class Settings(BaseSettings):
     PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = int(
         os.getenv("PASSWORD_RESET_TOKEN_EXPIRE_MINUTES", "60")
     )
+    RESEND_API_KEY: str = ""
     PASSWORD_RESET_EMAIL_FROM: str = os.getenv(
         "PASSWORD_RESET_EMAIL_FROM", "no-reply@chat-resume.local"
     )

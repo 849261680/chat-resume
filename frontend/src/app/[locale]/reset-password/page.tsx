@@ -8,10 +8,9 @@ import { apiFetch, handleApiResponse } from '@/lib/httpClient'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/react/24/outline'
 import { motion } from 'framer-motion'
 import { useTranslations } from 'next-intl'
-import { useSearchParams } from 'next/navigation'
 import type { ReactNode } from 'react'
 import { usePasswordResetAvailable } from '@/hooks/usePasswordResetAvailable'
-import { Suspense, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm, type UseFormRegisterReturn } from 'react-hook-form'
 import toast from 'react-hot-toast'
 import Logo from '@/components/ui/Logo'
@@ -28,16 +27,20 @@ interface ResetPasswordForm {
 
 // 用于渲染密码找回或重置页面。
 export default function ResetPasswordPage() {
-  return (
-    <Suspense fallback={null}>
-      <ResetPasswordContent />
-    </Suspense>
-  )
-}
-
-// 用于根据URL token切换找回和重置表单。
-function ResetPasswordContent() {
-  const searchParams = useSearchParams()
+  // 片段不发送给网站代理，取出后立即清除地址栏中的一次性凭据。
+  const [token, setToken] = useState('')
+  useEffect(() => {
+    // 同一标签页再次打开邮件时，浏览器可能只更新片段。
+    const readToken = () => {
+      const value = new URLSearchParams(window.location.hash.slice(1)).get('token')
+      if (!value) return
+      setToken(value)
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+    readToken()
+    window.addEventListener('hashchange', readToken)
+    return () => window.removeEventListener('hashchange', readToken)
+  }, [])
   const t = useTranslations('auth')
   const available = usePasswordResetAvailable()
   if (available === null) return null
@@ -46,9 +49,8 @@ function ResetPasswordContent() {
       <AuthBackLink />
     </AuthShell>
   )
-  const token = searchParams.get('token') || ''
 
-  return token ? <ResetPasswordFormView token={token} /> : <ForgotPasswordFormView />
+  return token ? <ResetPasswordFormView key={token} token={token} /> : <ForgotPasswordFormView />
 }
 
 // 用于渲染忘记密码邮箱提交表单。

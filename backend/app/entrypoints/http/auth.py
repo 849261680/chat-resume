@@ -10,7 +10,7 @@ from datetime import timedelta
 from time import perf_counter
 from typing import Literal, TypedDict, cast
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
@@ -164,7 +164,7 @@ def _oauth_error_redirect(error_code: str) -> RedirectResponse:
 
 def _build_password_reset_link(token: str) -> str:
     """用于生成前端密码重置链接。"""
-    return f"{settings.FRONTEND_URL.rstrip('/')}/reset-password?token={token}"
+    return f"{settings.FRONTEND_URL.rstrip('/')}/reset-password#token={token}"
 
 
 @router.post("/register", response_model=UserResponse)
@@ -213,9 +213,18 @@ def password_reset_status() -> dict[str, bool]:
     return {"available": password_reset_mailer.available}
 
 
+def _deliver_reset(email: str, token: str) -> None:
+    """后台投递，避免发件耗时或服务故障向请求方泄露账号状态。"""
+    try:
+        password_reset_mailer.send_password_reset(email=email, reset_link=_build_password_reset_link(token))
+    except Exception:
+        logger.error("password_reset_delivery_failed")
+
+
 @router.post("/forgot-password", response_model=AuthMessageResponse)
 async def forgot_password(
     payload: ForgotPasswordRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     """用于给邮箱密码用户发送密码重置链接。"""
@@ -226,10 +235,7 @@ async def forgot_password(
     user = user_service.get_by_email(payload.email)
     if user and user.is_active and user.hashed_password:
         token = PasswordResetService(db).issue_token(user)
-        password_reset_mailer.send_password_reset(
-            email=user.email,
-            reset_link=_build_password_reset_link(token),
-        )
+        background_tasks.add_task(_deliver_reset, user.email, token)
     return AuthMessageResponse(
         message="If the email exists, a password reset link has been sent."
     )

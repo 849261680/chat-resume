@@ -10,7 +10,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from '@/i18n/navigation'
 import toast from 'react-hot-toast'
-import { useTranslations } from 'next-intl'
+import { downloadResume } from '@/lib/downloadResume'
+import { useLocale, useTranslations } from 'next-intl'
 
 import { resumeApi, type Resume } from '@/lib/api'
 import {
@@ -45,6 +46,7 @@ interface LayoutConfigChangeOptions {
 // 用于封装简历editor相关状态和行为。
 export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOptions) {
   const router = useRouter()
+  const locale = useLocale()
   const t = useTranslations('resume')
   const [resume, setResume] = useState<Resume | null>(null)
   const [resumeLoading, setResumeLoading] = useState(true)
@@ -187,30 +189,18 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
       return
     }
 
+    if (exporting) return
+    const toastId = toast.loading(t('editor.exporting'))
     try {
       setExporting(true)
-      const toastId = toast.loading(t('editor.exporting'))
-      const result = await resumeApi.exportResume(
-        resume.id,
-        'pdf',
-        layoutConfig.templateStyle,
-        serializeLayoutConfig(layoutConfig),
-      )
-      const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
-      const downloadUrl = `${apiBaseUrl}${result.download_url}`
-      const link = document.createElement('a')
-      link.href = downloadUrl
-      link.download = result.filename
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
+      await downloadResume(resume.id, layoutConfig, locale)
       toast.success(t('editor.exportSuccess'), { id: toastId })
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('editor.exportError'))
+      toast.error(error instanceof Error ? error.message : t('editor.exportError'), { id: toastId })
     } finally {
       setExporting(false)
     }
-  }, [layoutConfig, resume, t])
+  }, [layoutConfig, resume, t, locale, exporting])
 
   /**
    * 更新指定简历模块内容，并交给自动保存 Hook 处理脏数据状态。

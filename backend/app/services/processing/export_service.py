@@ -43,8 +43,9 @@ class ExportArtifact:
 class ExportService:
     """处理简历导出。"""
 
-    def __init__(self):
+    def __init__(self, locale: str = "zh"):
         """用于初始化当前对象。"""
+        self.locale_query = "&locale=en" if locale == "en" else ""
         self.export_dir = os.path.join(settings.UPLOAD_DIR, "exports")
         os.makedirs(self.export_dir, exist_ok=True)
 
@@ -326,12 +327,12 @@ class ExportService:
     def _build_frontend_print_url(self, encoded_payload: str) -> str:
         """构建携带小载荷的前端打印页地址。"""
 
-        return f"{settings.FRONTEND_URL.rstrip('/')}/resume/print?data={quote(encoded_payload)}"
+        return f"{settings.FRONTEND_URL.rstrip('/')}/resume/print?data={quote(encoded_payload)}{self.locale_query}"
 
     def _build_frontend_storage_print_url(self, storage_key: str) -> str:
         """构建通过浏览器存储读取大载荷的前端打印页地址。"""
 
-        return f"{settings.FRONTEND_URL.rstrip('/')}/resume/print?payloadKey={quote(storage_key)}"
+        return f"{settings.FRONTEND_URL.rstrip('/')}/resume/print?payloadKey={quote(storage_key)}{self.locale_query}"
 
     def _build_html_content(self, resume_content: Dict[str, Any]) -> str:
         """构建基础HTML导出内容。"""

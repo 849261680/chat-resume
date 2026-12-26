@@ -54,6 +54,7 @@ def _build_resume_list_item(resume) -> ResumeListItem:
     job_application = (
         content.get("job_application", {}) if isinstance(content, dict) else {}
     )
+    from app.services.resume_progress import progress
     return ResumeListItem.model_validate(
         {
             "id": resume.id,
@@ -65,6 +66,7 @@ def _build_resume_list_item(resume) -> ResumeListItem:
             "target_company": str(job_application.get("target_company", "") or ""),
             "target_title": str(job_application.get("target_title", "") or ""),
             "layout_config": resume.layout_config,
+            "progress": progress(resume),
             "preview_content": dump_resume_preview_content_for_list(content),
         }
     )

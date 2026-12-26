@@ -5,17 +5,20 @@ import { useTranslations } from 'next-intl'
 import { apiUrl } from '@/lib/httpClient'
 
 // 用于获取Google登录地址。
-function getGoogleLoginUrl(version?: string) {
-  return apiUrl('/api/auth/google/login' + (version ? '?policy_version=' + version : ''))
+function getGoogleLoginUrl(upgrade: boolean, version?: string) {
+  const query = new URLSearchParams()
+  if (version) query.set('policy_version', version)
+  if (upgrade) query.set('upgrade', 'true')
+  return apiUrl('/api/auth/google/login' + (query.size ? '?' + query : ''))
 }
 
 // 用于渲染 GoogleContinueLink 组件。
-export default function GoogleContinueLink({ version }: { version?: string }) {
+export default function GoogleContinueLink({ version, upgrade = false }: { version?: string, upgrade?: boolean }) {
   const t = useTranslations('auth.oauth')
 
   return (
     <a
-      href={getGoogleLoginUrl(version)}
+      href={getGoogleLoginUrl(upgrade, version)}
       aria-disabled={version === ''}
       onClick={event => {
         if (version !== '') return

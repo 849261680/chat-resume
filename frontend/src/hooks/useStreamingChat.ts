@@ -93,7 +93,7 @@ function shortClientRequestId(clientRequestId: string): string {
 
 // 用于在 UI 错误中追加可排查的短 ID。
 function formatStreamError(message: string, clientRequestId: string): string {
-  return `${message} (错误ID: ${shortClientRequestId(clientRequestId)})`
+  return `${message} (ID: ${shortClientRequestId(clientRequestId)})`
 }
 
 // 用于记录流式请求关键阶段耗时，默认关闭。
@@ -153,7 +153,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
   })
 
   // 用于处理send流式消息。
-  const sendStreamingMessage = async (message: string, chatHistory: ChatMessage[] = []) => {
+  const sendStreamingMessage = async (message: string, chatHistory: ChatMessage[] = [], first = false) => {
     // 使用 ref 做立即检查，防止并发调用
     if (!uiSession.beginStreaming()) {
       debugStreamLog('[useStreamingChat] 已有流式请求进行中，跳过重复调用')
@@ -167,7 +167,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
 
     // 创建中止控制器
     abortControllerRef.current = new AbortController()
-    const clientRequestId = createClientRequestId()
+    const clientRequestId = first ? 'ai_first_analysis' : createClientRequestId()
     const streamStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
 
     try {

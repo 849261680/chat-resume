@@ -18,6 +18,7 @@ _LOCAL_APP_ENVS = {"development", "dev", "local", "test", "testing"}
 class Settings(BaseSettings):
     """用于集中管理运行环境里的所有配置项。"""
 
+    INTERVIEWS_ENABLED: bool = False
     PROJECT_NAME: str = "Chat Resume API"
     VERSION: str = "1.0.0"
     API_STR: str = "/api"

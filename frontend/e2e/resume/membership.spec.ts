@@ -84,7 +84,7 @@ test('免费简历满额后可从付费墙进入 Plus 结账', async ({ page }) 
     expect(response.ok()).toBeTruthy()
   }
   await page.route('**/api/billing/paypal/plan', route => route.fulfill({
-    json: { currency_code: 'USD', price: '10.00' },
+    json: { currency_code: 'USD', price: '10.00', interval: 'MONTH' },
   }))
   await page.reload()
   const create = page.getByRole('button', { name: /从空白简历开始/ })
@@ -98,4 +98,34 @@ test('免费简历满额后可从付费墙进入 Plus 结账', async ({ page }) 
   await expect(page.getByText('每月 200 条 AI 消息')).toBeVisible()
   await page.getByRole('button', { name: 'Plus', exact: true }).click()
   await expect(page.getByRole('button', { name: '使用 PayPal 支付' })).toBeVisible()
+})
+
+test('Visitors can retry a failed quote and preserve Plus intent through registration', async ({ page }) => {
+  await page.route('**/api/billing/paypal/plan', route => route.fulfill({
+    json: { price: '10.00', currency_code: 'USD', interval: 'MONTH' },
+  }))
+  await page.route('**/api/billing/paypal/plan', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.goto('/en/pricing')
+  const plus = page.getByRole('button', { name: 'Plus', exact: true })
+  await expect(plus).toBeDisabled()
+  await page.getByText('Price unavailable. Retry').click()
+  await expect(page.getByText('10.00', { exact: true })).toBeVisible()
+  await plus.click()
+  await page.locator('a[href*="register?next="]').first().click()
+  await expect(page).toHaveURL(/\/en\/register\?next=/)
+  await expect(page.locator('#agree-terms')).toBeVisible()
+  await expect(page.locator('a[href*="google/login"]')).toHaveAttribute('href', /upgrade=true/)
+  let orders = 0
+  await page.route('**/api/billing/paypal/subscriptions', route => {
+    orders++
+    return route.abort()
+  })
+  await registerUser(page, uniqueEmail('upgrade'), undefined, true)
+  await expect(page).toHaveURL(/settings.*checkout=plus/)
+  await expect(page.getByRole('button', { name: 'Pay with PayPal' })).toBeEnabled()
+  expect(orders).toBe(0)
+  await page.route('**/api/billing/paypal/plan', route => route.fulfill({ status: 503 }))
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Pay with PayPal' })).toBeDisabled()
+  expect(orders).toBe(0)
 })

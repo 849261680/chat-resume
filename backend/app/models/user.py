@@ -64,6 +64,7 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     policy_version: Mapped[str | None] = mapped_column(String(32))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deletion_digest: Mapped[str | None] = mapped_column(String(64))
     deletion_expires: Mapped[int | None] = mapped_column()
     is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -110,3 +111,12 @@ class PasswordResetToken(Base):
     )
 
     user: Mapped["User"] = relationship("User")
+
+
+class SignupChallenge(Base):
+    """Store only digests until the mailbox owner submits the code."""
+
+    __tablename__ = "signup_challenges"
+    mailbox: Mapped[str] = mapped_column(String(64), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    expires: Mapped[int] = mapped_column()

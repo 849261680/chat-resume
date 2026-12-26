@@ -44,7 +44,7 @@ async def export_resume(
         )
 
     try:
-        export_service = ExportService()
+        export_service = ExportService(locale=export_request.locale)
 
         resume_data: Dict[str, Any] = cast(
             Dict[str, Any], resume.content if resume.content is not None else {}

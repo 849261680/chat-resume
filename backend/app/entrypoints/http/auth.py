@@ -6,6 +6,11 @@
 """
 
 import logging
+import secrets
+import time
+from sqlalchemy.exc import IntegrityError
+from app.infra.security import hash_session_token
+from app.models.user import SignupChallenge
 from datetime import timedelta
 from time import perf_counter
 from typing import Literal, TypedDict, cast
@@ -168,21 +173,55 @@ def _build_password_reset_link(token: str) -> str:
     return f"{settings.FRONTEND_URL.rstrip('/')}/reset-password#token={token}"
 
 
+def issue_signup_code(db: Session, email: str) -> str:
+    """Replace outstanding challenges and purge stale digests."""
+    code = secrets.token_hex(6)
+    now = int(time.time())
+    db.query(SignupChallenge).filter(SignupChallenge.expires <= now).delete()
+    db.merge(SignupChallenge(mailbox=hash_session_token(email), digest=hash_session_token(code),
+                             expires=now + 600))
+    db.commit()
+    return code
+
+
+@router.post("/registration-code")
+def send_signup_code(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """Keep the HTTP response independent of membership."""
+    limit(db, "signup_code", payload.email, 3, 900, 30)
+    code = issue_signup_code(db, payload.email)
+    _deliver_notice(payload.email, "Chat Resume | Verify email / 验证邮箱",
+                    f"{code}\nValid for 10 minutes. Never share this code. "
+                    "If you did not request this, ignore this email. 验证码十分钟内有效，请勿转发。")
+    return {"sent": True}
+
+
 @router.post("/register", response_model=UserResponse)
 async def register(user_create: UserCreate, db: Session = Depends(get_db)):
     """用于创建新用户账号并阻止重复邮箱注册。"""
     user_service = UserService(db)
 
     limit(db, "register", user_create.email, 5, 900, 40)
+    consumed = db.query(SignupChallenge).filter(
+        SignupChallenge.mailbox == hash_session_token(user_create.email),
+        SignupChallenge.digest == hash_session_token(user_create.code),
+        SignupChallenge.expires > int(time.time()),
+    ).delete(synchronize_session=False)
+    if not consumed:
+        raise HTTPException(400, "invalid_signup_code")
     # 检查用户是否已存在
     existing_user = user_service.get_by_email(user_create.email)
     if existing_user:
+        db.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered"
         )
 
     # 创建用户
-    user = user_service.create(user_create)
+    try:
+        user = user_service.create(user_create)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "registration_unavailable") from None
     return UserResponse.model_validate(user)
 
 
@@ -205,6 +244,8 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if not user.email_verified_at:
+        raise HTTPException(403, "verify_via_password_reset")
     return _issue_auth_session(response, user=user, db=db)
 
 
@@ -288,14 +329,14 @@ async def change_password(
 
 
 @router.get("/google/login")
-async def google_login(policy_version: PolicyVersion | None = None):
+async def google_login(policy_version: PolicyVersion | None = None, upgrade: bool = False):
     """用于启动 Google OAuth 授权码流程。"""
     try:
         config = GoogleOAuthConfig.from_settings(settings)
     except GoogleOAuthConfigurationError as exc:
         return _oauth_error_redirect(exc.error_code)
 
-    state_issue = oauth_state_service.issue_state(policy_version)
+    state_issue = oauth_state_service.issue_state(policy_version, upgrade)
     authorization_url = GoogleOAuthClient(config).authorization_url(
         state=state_issue.value
     )
@@ -311,7 +352,8 @@ async def google_callback(
 ):
     """用于处理 Google OAuth 回调并签发现有 Cookie 会话。"""
     try:
-        policy_version = oauth_state_service.consume_state(state)
+        intent = oauth_state_service.consume_state(state)
+        policy_version = intent.policy_version
     except OAuthStateError as exc:
         return _oauth_error_redirect(exc.error_code)
 
@@ -332,11 +374,12 @@ async def google_callback(
         return _oauth_error_redirect(exc.error_code)
     except GoogleIdentityLinkError as exc:
         if exc.error_code == "consent_required":
-            return RedirectResponse(f"{settings.FRONTEND_URL}/register?consent=required", 302)
+            suffix = "&next=/pricing" if intent.upgrade else ""
+            return RedirectResponse(f"{settings.FRONTEND_URL}/register?consent=required{suffix}", 302)
         return _oauth_error_redirect(exc.error_code)
 
     response = RedirectResponse(
-        url=f"{settings.FRONTEND_URL}/dashboard",
+        url=settings.FRONTEND_URL + ("/settings?upgrade=1&checkout=plus" if intent.upgrade else "/dashboard"),
         status_code=status.HTTP_302_FOUND,
     )
     _issue_auth_session(response, user=user, db=db)

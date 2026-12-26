@@ -385,7 +385,15 @@ function InterviewCard({
  * 用于承接新建面试和查看历史面试这两个核心入口。
  */
 // 用于渲染 InterviewsPage 组件。
+import InterviewArchive from '@/components/InterviewArchive'
+
+// Only expose saved sessions while the live interview service is paused.
 export default function InterviewsPage() {
+  return process.env.NEXT_PUBLIC_INTERVIEWS_ENABLED === 'true' ? <LiveInterviews /> : <InterviewArchive />
+}
+
+// Existing live session UI, mounted only when explicitly enabled.
+function LiveInterviews() {
   const { isAuthenticated, isLoading } = useAuth()
   const { plan, entitlements, failed, retry } = useEntitlements()
   const allowance = entitlements?.monthly_interviews

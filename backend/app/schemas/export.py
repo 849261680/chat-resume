@@ -5,7 +5,7 @@
 支持多种格式导出的数据验证和序列化。
 """
 
-from typing import Any, Optional
+from typing import Any, Optional, Literal
 
 from pydantic import BaseModel, field_validator
 
@@ -15,6 +15,7 @@ from app.schemas.resume import validate_layout_config_value
 class ExportRequest(BaseModel):
     """用于校验导出请求参数。"""
 
+    locale: Literal["en", "zh"] = "zh"
     format: str  # pdf, docx, html
     template: Optional[str] = "default"
     layout_config: Optional[dict[str, Any]] = None

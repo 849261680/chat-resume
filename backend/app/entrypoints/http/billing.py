@@ -3,6 +3,9 @@
 """
 
 import logging
+import time
+import asyncio
+from pydantic import BaseModel
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -25,7 +28,16 @@ from app.services.paypal_billing_service import (
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-_OPEN_PAYPAL_SUBSCRIPTION_STATUSES = {"APPROVAL_PENDING", "ACTIVE"}
+_CLOSED = {"EXPIRED", "CANCELLED"}
+_plan_lock = asyncio.Lock()
+_public_plan: tuple[float, dict[str, str]] | None = None
+
+
+class DisplayedPrice(BaseModel):
+    """The amount shown on the confirmation screen."""
+    price: str
+    currency_code: str
+
 
 
 def _is_subscription_active(status_value: str | None) -> bool:
@@ -82,7 +94,7 @@ def _open_paypal_subscription(
         .filter(
             BillingSubscription.user_id == user_id,
             BillingSubscription.provider == "paypal",
-            BillingSubscription.status.in_(_OPEN_PAYPAL_SUBSCRIPTION_STATUSES),
+            BillingSubscription.status.notin_(_CLOSED),
         )
         .order_by(BillingSubscription.id.desc())
         .first()
@@ -117,7 +129,7 @@ def _current_subscription_for_user(
         db.query(BillingSubscription)
         .filter(
             BillingSubscription.user_id == user_id,
-            BillingSubscription.status == "APPROVAL_PENDING",
+            BillingSubscription.status.notin_(_CLOSED),
         )
         .order_by(BillingSubscription.id.desc())
         .first()
@@ -143,21 +155,27 @@ def _paypal_subscription_plan_matches(raw_payload: object) -> bool:
 
 @router.post("/paypal/subscriptions")
 async def create_paypal_subscription(
+    quote: DisplayedPrice,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """为当前登录用户创建 PayPal 订阅并返回 PayPal 审批链接。"""
+    plan = await _fetch_public_plan()
+    if quote.price != plan["price"] or quote.currency_code != plan["currency_code"]:
+        raise HTTPException(409, "price_changed")
     # Serialize new checkout with deletion until the pending agreement is recorded.
     locked_account(db, current_user["id"])
     existing_subscription = _open_paypal_subscription(db, current_user["id"])
     if existing_subscription is not None:
+        if existing_subscription.status != "APPROVAL_PENDING":
+            raise HTTPException(409, "paypal_subscription_already_active")
+        await sync_paypal_subscription(existing_subscription.provider_subscription_id, current_user, db)
+        if existing_subscription.status != "APPROVAL_PENDING":
+            raise HTTPException(409, "subscription_updated")
         existing_checkout = _paypal_checkout_payload(existing_subscription)
         if existing_checkout is not None:
             return existing_checkout
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="paypal_subscription_already_active",
-        )
+        raise HTTPException(409, "pending_checkout_unavailable")
 
     try:
         result = await PayPalBillingService().create_subscription(
@@ -230,10 +248,22 @@ async def get_billing_status(
 
 
 @router.get("/paypal/plan")
-async def get_paypal_plan(current_user: dict = Depends(get_current_user)):
+async def get_paypal_plan():
+    """Coalesce anonymous requests without exposing account or plan identifiers."""
+    global _public_plan
+    async with _plan_lock:
+        if _public_plan and time.monotonic() < _public_plan[0]:
+            return _public_plan[1]
+        plan = await _fetch_public_plan()
+        _public_plan = (time.monotonic() + 60, plan)
+        return plan
+
+
+async def _fetch_public_plan() -> dict[str, str]:
     """返回当前 PayPal 计划的真实价格信息。"""
     try:
-        return await PayPalBillingService().get_plan()
+        plan = await PayPalBillingService().get_plan()
+        return {"price": plan["price"], "currency_code": plan["currency_code"], "interval": "MONTH"}
     except PayPalBillingConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -290,8 +320,21 @@ async def sync_paypal_subscription(
             detail="paypal_subscription_plan_mismatch",
         )
 
+    if result.get("subscription_id") != subscription_id:
+        raise HTTPException(502, "paypal_subscription_mismatch")
+    db.refresh(subscription, with_for_update=True)
+    if subscription.status in _CLOSED or (
+        result["status"] == "APPROVAL_PENDING" and subscription.status != "APPROVAL_PENDING"
+    ):
+        return _subscription_status_payload(db, subscription)
     subscription.status = str(result["status"])
-    subscription.raw_payload = raw_payload if isinstance(raw_payload, dict) else result
+    data = raw_payload if isinstance(raw_payload, dict) else result
+    if subscription.status == "APPROVAL_PENDING":
+        links = data.get("links") or []
+        approval = next((link.get("href") for link in links if isinstance(link, dict)
+                         and link.get("rel") == "approve"), None)
+        data = {**data, "approval_url": approval}
+    subscription.raw_payload = data
     db.add(subscription)
     db.commit()
     db.refresh(subscription)

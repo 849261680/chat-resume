@@ -5,7 +5,7 @@ import DeleteAccount from '@/components/rights/DeleteAccount'
 import { RightsLinks } from '@/components/rights/RightsPage'
 import { useState, useEffect } from 'react'
 import { useAuth } from '@/lib/auth'
-import { useRouter } from '@/i18n/navigation'
+import { Link, useRouter } from '@/i18n/navigation'
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -13,14 +13,14 @@ import {
   XMarkIcon,
 } from '@heroicons/react/24/outline'
 import toast from 'react-hot-toast'
-import { useEntitlements, usePlanCards } from '@/hooks/useEntitlements'
+import { useEntitlements, usePlanCards, usePrice } from '@/hooks/useEntitlements'
 import { billingApi, type PayPalPlan } from '@/lib/api'
 import { apiFetch, handleApiResponse } from '@/lib/httpClient'
 import { useTranslations } from 'next-intl'
 
 // 用于格式化结账金额。
 function formatCheckoutAmount(plan: PayPalPlan | null): string {
-  if (!plan) return 'PayPal'
+  if (!plan) return '—'
   if (plan.currency_code === 'USD') return `US$${plan.price}`
   return `${plan.price} ${plan.currency_code}`
 }
@@ -32,8 +32,8 @@ export default function SettingsPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [isPasswordSaving, setIsPasswordSaving] = useState(false)
   const [isBillingLoading, setIsBillingLoading] = useState(false)
-  const { plan: currentPlan, subscriptionStatus, subscriptionId, entitlements, failed, retry } = useEntitlements(true)
-  const [paypalPlan, setPayPalPlan] = useState<PayPalPlan | null>(null)
+  const { plan: currentPlan, subscriptionStatus, subscriptionId, entitlements, failed, syncFailed, retry } = useEntitlements(true)
+  const { paypalPlan, priceFailed, reloadPrice } = usePrice()
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
   const [openedFromUpgradeLink, setOpenedFromUpgradeLink] = useState(false)
@@ -56,20 +56,13 @@ export default function SettingsPage() {
     }
   }, [user, authLoading, userLoaded])
 
-  useEffect(() => {
-    if (!user || authLoading) return
-    billingApi.getPayPalPlan()
-      .then(setPayPalPlan)
-      .catch(() => {
-        setPayPalPlan(null)
-      })
-  }, [user, authLoading])
 
   useEffect(() => {
-    if (subscriptionStatus === 'REFUNDED') return
+    if (subscriptionStatus === 'REFUNDED' || subscriptionStatus === 'APPROVAL_PENDING') return
     if (currentPlan && new URLSearchParams(window.location.search).get('upgrade') === '1') {
       setOpenedFromUpgradeLink(true)
-      setPlanPickerStep('plans')
+      const plus = new URLSearchParams(window.location.search).get('checkout') === 'plus'
+      setPlanPickerStep(plus && currentPlan === 'free' ? 'checkout' : 'plans')
       setIsPlanPickerOpen(true)
     }
   }, [currentPlan, subscriptionStatus])
@@ -157,12 +150,15 @@ export default function SettingsPage() {
 
   // 用于处理upgradewithpaypal。
   const handleUpgradeWithPayPal = async () => {
+    if (!paypalPlan || syncFailed || isBillingLoading || currentPlan !== 'free') return
     setIsBillingLoading(true)
     try {
-      const checkout = await billingApi.createPayPalSubscription()
+      const checkout = await billingApi.createPayPalSubscription(paypalPlan)
       window.location.href = checkout.approval_url
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : common('errors.network'))
+      reloadPrice()
+      retry()
+      toast.error(t('checkoutRetry'))
     } finally {
       setIsBillingLoading(false)
     }
@@ -220,13 +216,15 @@ export default function SettingsPage() {
                 {t('quota.usage', { used: entitlements.monthly_ai.used, limit: entitlements.monthly_ai.limit ?? 0 })}
               </p>
             )}
+            {syncFailed && <p role="alert">{t('syncFailed')} <Link href="/support" className="underline">{t('supportPayment')}</Link></p>}
+            {subscriptionStatus === 'APPROVAL_PENDING' && <button onClick={retry} className="text-blue-700 underline">{t('checkPending')}</button>}
             {subscriptionStatus && t.has('settings.subscription.' + subscriptionStatus) && (
               <p className="mt-1 text-sm text-gray-600">{t('settings.subscription.' + subscriptionStatus)}</p>
             )}
           </div>
           {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
           <div className="flex flex-wrap gap-4">
-            {subscriptionId && ['APPROVAL_PENDING', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
+            {subscriptionId && ['APPROVAL_PENDING', 'APPROVED', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
               <button type="button" className="text-red-700 disabled:opacity-50"
                 disabled={isBillingLoading} onClick={cancelSubscription}>
                 {t('settings.cancelSubscription')}
@@ -430,9 +428,10 @@ export default function SettingsPage() {
                         )}
                       </div>
 
-                      <button
+                       {priceFailed && <button type="button" className="text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
+                    <button
                         type="button"
-                        disabled={!isPayable || isCurrent || !currentPlan}
+                        disabled={!paypalPlan || !isPayable || isCurrent || !currentPlan}
                         onClick={isPayable ? () => setPlanPickerStep('checkout') : undefined}
                         className="mt-8 w-full px-5 py-3 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed"
                         style={{
@@ -551,10 +550,11 @@ export default function SettingsPage() {
                     </div>
                   </section>
 
-                  <button
+                   {priceFailed && <button type="button" className="text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
+                    <button
                     type="button"
                     onClick={handleUpgradeWithPayPal}
-                    disabled={isBillingLoading || currentPlan !== 'free'}
+                    disabled={!paypalPlan || syncFailed || isBillingLoading || currentPlan !== 'free'}
                     className="mt-8 w-full px-5 py-4 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed disabled:opacity-60"
                     style={{
                       borderRadius: '56px',

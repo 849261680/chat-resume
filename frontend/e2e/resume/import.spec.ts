@@ -98,6 +98,16 @@ test('上传 PDF 后开源贡献与普通项目在编辑、保存及导出后仍
     expect(pdf, text).toContain(text.replace(/\s/g, ''))
   }
   expect(pdf).not.toContain('AlexExample')
+  for (const [route, name] of [['/en/resume/' + id + '/edit', 'Export PDF'], ['/en/resumes', 'Export']]) {
+    await page.goto(route)
+    const file = page.waitForEvent('download', { timeout: 30000 })
+    await page.getByRole('button', { name, exact: true }).first().click()
+    await (await file).saveAs(path)
+    const english = inspect('pdf', path).replace(/\s/g, '').toLowerCase()
+    expect(english).toContain('taylorexample')
+    expect(english).toContain('opensource')
+    expect(english).not.toMatch(/[一-龥]/)
+  }
 
   // 穿过真实的 Agent SDK，检查解析和对话分别记账且无重复。
   const chat = await page.request.post('http://127.0.0.1:18080/api/ai/chat/stream', {
@@ -109,4 +119,27 @@ test('上传 PDF 后开源贡献与普通项目在编辑、保存及导出后仍
     ['resume_parse', 'success', 20, 0.00026],
     ['resume_agent', 'success', 20, 0.00026],
   ])
+})
+
+test('English onboarding consumes one analysis across two reloads', async ({ page }) => {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.goto('/en/resume/' + id + '/edit?firstRun=1')
+  await page.getByPlaceholder('Target role (optional)').fill('Backend Engineer')
+  await page.getByPlaceholder('Paste the job description (JD)...').fill('Develop APIs in Python.')
+  const analysis = page.waitForResponse(r => r.url().endsWith('/api/ai/chat/stream') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Start analysis' }).click()
+  const response = await analysis
+  expect(response.request().postDataJSON().message).toMatch(/^Analyze/)
+  await response.finished()
+  expect(page.url()).not.toContain('firstRun')
+  await expect.poll(() => JSON.parse(inspect('usage', id)).length).toBe(2)
+  for (let count = 0; count < 2; count++) {
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Export PDF' })).toBeVisible()
+  }
+  expect(JSON.parse(inspect('usage', id))).toHaveLength(2)
+  await page.goto('/en/resumes')
+  await expect(page.getByText('Analyzed', { exact: true }).filter({ visible: true }).first()).toBeVisible()
+  expect(JSON.parse(inspect('read', id)).job_application.target_title).toBe('Backend Engineer')
 })

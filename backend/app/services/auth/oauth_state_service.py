@@ -23,6 +23,7 @@ class OAuthStateIssue:
 class _StoredOAuthState:
     expires_at: datetime
     policy_version: PolicyVersion | None
+    upgrade: bool = False
     consumed_at: datetime | None = None
 
 
@@ -50,16 +51,16 @@ class OAuthStateService:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._states: dict[str, _StoredOAuthState] = {}
 
-    def issue_state(self, policy_version: PolicyVersion | None = None) -> OAuthStateIssue:
+    def issue_state(self, policy_version: PolicyVersion | None = None, upgrade: bool = False) -> OAuthStateIssue:
         """生成高熵 state，并只在服务端保存其哈希。"""
         raw_state = secrets.token_urlsafe(48)
         expires_at = self._now() + self._expires_in
         self._states[hash_session_token(raw_state)] = _StoredOAuthState(
-            expires_at=expires_at, policy_version=policy_version
+            expires_at=expires_at, policy_version=policy_version, upgrade=upgrade
         )
         return OAuthStateIssue(value=raw_state, expires_at=expires_at)
 
-    def consume_state(self, raw_state: str | None) -> PolicyVersion | None:
+    def consume_state(self, raw_state: str | None) -> _StoredOAuthState:
         """校验 state 存在、未过期且未被消费，然后标记为已消费。"""
         if not raw_state:
             raise OAuthStateError()
@@ -73,7 +74,7 @@ class OAuthStateService:
             raise OAuthStateError()
 
         stored.consumed_at = self._now()
-        return stored.policy_version
+        return stored
 
     def _now(self) -> datetime:
         """用于处理当前时间。"""

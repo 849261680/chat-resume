@@ -121,6 +121,11 @@ class ResumeAgentRunOrchestrator:
                 original_resume=original_resume,
             )
 
+            from app.services.resume_progress import fingerprint
+            if fingerprint(resume.content or {}) != fingerprint(original_resume):
+                resume.applied_digest = fingerprint(resume.content or {})
+                self.db.commit()
+
         logger.info("Resume agent session resumed applied=%s", bool(result.get("applied")))
         return {
             "ok": True,
@@ -223,6 +228,7 @@ class ResumeAgentRunOrchestrator:
         )
 
         latest_resume_content = None
+        confirmed = failed = False
         async for event in self._run_harness_stream(
             harness=harness,
             resume_service=resume_service,
@@ -233,6 +239,8 @@ class ResumeAgentRunOrchestrator:
         ):
             if event.get("internal_only"):
                 continue
+            confirmed |= bool(event.get("tool_confirmed"))
+            failed |= bool(event.get("error"))
             latest_resume_content = self._latest_resume_content(
                 event,
                 latest_resume_content,
@@ -254,6 +262,15 @@ class ResumeAgentRunOrchestrator:
             request_visible=request.visible_modules,
             latest_resume_content=latest_resume_content,
         )
+        from app.services.resume_progress import fingerprint
+        if not failed and (confirmed or request.client_request_id == "ai_first_analysis"):
+            self.db.refresh(resume)
+            digest = fingerprint(resume.content or {})
+            if confirmed and digest != fingerprint(original_resume):
+                resume.applied_digest = digest
+            if request.client_request_id == "ai_first_analysis":
+                resume.analyzed_digest = fingerprint(original_resume)
+            self.db.commit()
         logger.debug("Resume agent stream completed")
         yield self._record_stream_event(
             store,

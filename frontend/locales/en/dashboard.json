@@ -1,4 +1,10 @@
 {
+  "syncFailed": "Could not verify PayPal status. Retry or cancel the pending subscription.",
+  "supportPayment": "Contact support",
+  "renewal": "Renews monthly until cancelled.",
+  "priceRetry": "Price unavailable. Retry",
+  "checkPending": "Check pending payment with PayPal",
+  "checkoutRetry": "Check your subscription and the latest price before retrying.",
   "dashboard": {
     "title": "Dashboard"
   },
@@ -17,15 +23,15 @@
   },
   "pricing": {
     "title": "Choose your plan",
-    "subtitle": "Unlock the job-search workflow you need, from resume optimization to mock interviews.",
+    "subtitle": "Choose a plan for editing and tailoring your resume.",
     "plans": {
       "free": {
         "tagline": "Start improving resumes",
-        "features": ["Up to 3 saved resumes", "10 AI messages and 2 distinct job descriptions per month", "3 interview starts or retries per month", "Editing, preview and PDF export"]
+        "features": ["Up to 3 saved resumes", "10 AI messages and 2 distinct job descriptions per month", "Editing, preview and PDF export"]
       },
       "plus": {
         "tagline": "Unlock more optimization",
-        "features": ["Unlimited resumes", "200 AI messages per month", "Unlimited target roles", "Unlimited mock interviews", "Job image recognition and PDF export"]
+        "features": ["Unlimited resumes", "200 AI messages per month", "Unlimited target roles", "Job image recognition and PDF export"]
       }
     }
   },
@@ -33,7 +39,7 @@
     "title": "Settings",
     "subtitle": "Manage your profile information",
     "profileTitle": "Profile",
-    "profileSubtitle": "Update identity information used in resumes and interview records.",
+    "profileSubtitle": "Update identity information used in resumes.",
     "cancelSubscription": "Cancel subscription",
     "confirmCancel": "Cancel your PayPal subscription? Automatic renewal will stop and any active Plus benefits will end immediately.",
     "cancelFailed": "Cancellation failed. Please try again.",
@@ -53,7 +59,7 @@
     "switchTo": "Switch to {plan}",
     "backToPlans": "Back to plans",
     "confirmSubscription": "Confirm subscription",
-    "checkoutDescription": "Plus includes 200 AI messages per month, unlimited resumes, target roles and mock interviews, and job image recognition. Renews monthly. Access ends immediately on cancellation.",
+    "checkoutDescription": "Plus includes 200 AI messages per month, unlimited resumes, and target roles, and job image recognition. Renews monthly. Access ends immediately on cancellation.",
     "subtotal": "Subtotal",
     "total": "Total due",
     "contact": "Contact information",

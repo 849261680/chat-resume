@@ -642,6 +642,7 @@ class ResumeListItem(BaseModel):
     target_company: str = ""
     target_title: str = ""
     layout_config: Optional[dict[str, Any]] = None
+    progress: str = "draft"
     preview_content: dict[str, Any] = Field(default_factory=dict)
 
 

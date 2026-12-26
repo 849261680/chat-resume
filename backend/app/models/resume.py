@@ -46,6 +46,9 @@ class JobPost(Base):
 class Resume(Base):
     __tablename__ = "resumes"
 
+    analyzed_digest: Mapped[str | None] = mapped_column(String(64))
+    applied_digest: Mapped[str | None] = mapped_column(String(64))
+
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     title: Mapped[str] = mapped_column(String, nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)

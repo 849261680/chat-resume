@@ -35,6 +35,7 @@ class UserService:
         hashed_password = get_password_hash(user_create.password)
         user = User(
             email=user_create.email,
+            email_verified_at=datetime.now(timezone.utc),
             policy_version=user_create.policy_version,
             accepted_at=datetime.now(timezone.utc),
             hashed_password=hashed_password,

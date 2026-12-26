@@ -201,7 +201,10 @@ async def chat_with_resume_stream(
         )
 
     limit(db, "agent", current_user["id"], 20, 60)
-    usage_id = reserve_agent_message(db, current_user["id"], chat_request.resume_id)
+    usage_id = reserve_agent_message(
+        db, current_user["id"], chat_request.resume_id, stream_input.client_request_id,
+        first_message=chat_request.message if stream_input.client_request_id == "ai_first_analysis" else None,
+    )
 
     async def generate_stream():
         """用于生成简历 Agent 的流式响应。"""

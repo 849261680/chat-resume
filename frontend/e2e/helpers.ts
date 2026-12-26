@@ -4,7 +4,13 @@
  * 封装测试中常用的注册/登录/初始化操作，避免每个 spec 文件重复写相同逻辑。
  */
 
-import { Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import type { Page } from '@playwright/test'
+
+// 测试 Cookie 和资源地址跟随本次运行的前后端配置。
+export const cookieDomain = new URL(process.env.BASE_URL || 'http://localhost:3000').hostname
+export const apiBase = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/+$/, '')
 
 /** 生成不重复的测试邮箱（基于时间戳 + 随机数） */
 export function uniqueEmail(prefix = 'e2e'): string {
@@ -19,8 +25,8 @@ export const DEFAULT_PASSWORD = 'Test@12345'
  * 注意：不在此函数内等待跳转，由调用方负责。
  */
 // 用于处理register用户。
-export async function registerUser(page: Page, email: string, password = DEFAULT_PASSWORD) {
-  await page.goto('/zh/register')
+export async function registerUser(page: Page, email: string, password = DEFAULT_PASSWORD, current = false) {
+  if (!current) await page.goto('/zh/register')
   await page.fill('input[type="email"]', email)
   const pwInputs = page.locator('input[type="password"]')
   await pwInputs.nth(0).fill(password)
@@ -30,5 +36,12 @@ export async function registerUser(page: Page, email: string, password = DEFAULT
   if (await checkbox.count() > 0) {
     await checkbox.check()
   }
+  const dir = process.env.RESUME_E2E_DIR
+  if (!dir) throw new Error('Registration requires the isolated email fixture')
+  const sent = page.waitForResponse(r => r.url().endsWith('/auth/registration-code') && r.ok())
+  await page.getByTestId('send-code').click()
+  await sent
+  const file = createHash('sha256').update(email).digest('hex')
+  await page.locator('input[autocomplete="one-time-code"]').fill(readFileSync(dir + '/' + file, 'utf8'))
   await page.click('button[type="submit"]')
 }

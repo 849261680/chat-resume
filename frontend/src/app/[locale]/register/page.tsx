@@ -7,12 +7,14 @@ import { POLICY_VERSION } from '@/lib/policy'
 import { RightsLinks } from '@/components/rights/RightsPage'
 import { motion } from 'framer-motion'
 import { Link } from '@/i18n/navigation'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useRouter } from '@/i18n/navigation'
 import { useAuth } from '@/lib/auth'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/react/24/outline'
 import Logo from '@/components/ui/Logo'
+import { useUpgradeIntent } from '@/hooks/useUpgradeIntent'
+import { apiFetch, handleApiResponse } from '@/lib/httpClient'
 import GoogleContinueLink from '@/components/auth/GoogleContinueLink'
 import LocaleSwitcher from '@/components/i18n/LocaleSwitcher'
 import { useTranslations } from 'next-intl'
@@ -20,11 +22,15 @@ import { useTranslations } from 'next-intl'
 interface RegisterForm {
   email: string
   password: string
+  code: string
   confirmPassword: string
 }
 
 // 注册页，Coinbase 风格
 export default function RegisterPage() {
+  const busy = useRef(false)
+  const [pending, setPending] = useState(false)
+  const [notice, setNotice] = useState('')
   const [accepted, setAccepted] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
@@ -36,6 +42,7 @@ export default function RegisterPage() {
   const router = useRouter()
   const password = watch('password')
   const confirmPassword = watch('confirmPassword')
+  const upgrade = useUpgradeIntent()
   const t = useTranslations('auth')
 
   // 密码变化时同步重新校验确认密码。
@@ -43,16 +50,38 @@ export default function RegisterPage() {
     if (confirmPassword) void trigger('confirmPassword')
   }, [confirmPassword, password, trigger])
 
-  // 用于处理onsubmit。
-  const onSubmit = async (data: RegisterForm) => {
+  // Serialize Enter, double-clicks and verification requests.
+  async function submitRequest(data?: RegisterForm) {
+    if (busy.current || (data && !accepted)) return
+    busy.current = true
+    setPending(true)
+    setNotice('')
     try {
-      if (!accepted) return
-      const success = await registerUser(data.email, data.password, POLICY_VERSION)
-      if (success) router.push('/dashboard')
+      if (!data) {
+        if (!await trigger('email')) return
+        const response = await apiFetch('/api/auth/registration-code', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: watch('email') }),
+        })
+        await handleApiResponse(response)
+        setNotice(t('codeSent'))
+        return
+      }
+      const success = await registerUser(data.email, data.password, POLICY_VERSION, data.code.trim())
+      if (success) router.push(upgrade ? '/settings?upgrade=1&checkout=plus' : '/dashboard')
+      else setNotice(t('created'))
     } catch (error) {
-      console.error('register failed:', error)
+      const reason = error instanceof Error ? error.message : ''
+      if (reason === 'policy') setNotice(t('policyChanged'))
+      else if (reason.startsWith('Too many') || reason.startsWith('操作过于')) setNotice(reason)
+      else setNotice(error instanceof TypeError || reason.startsWith('API请求失败') || !data ? t('network') : t('checkCode'))
+    } finally {
+      busy.current = false
+      setPending(false)
     }
   }
+
+  const onSubmit = (data: RegisterForm) => submitRequest(data)
 
   return (
     <div className="min-h-screen flex flex-col" style={{ backgroundColor: '#ffffff' }}>
@@ -105,7 +134,7 @@ export default function RegisterPage() {
                 </label>
               </div>
 
-            <GoogleContinueLink version={accepted ? POLICY_VERSION : ''} />
+            <GoogleContinueLink upgrade={upgrade} version={accepted ? POLICY_VERSION : ''} />
 
             <div className="my-6 flex items-center gap-3">
               <div className="h-px flex-1" style={{ backgroundColor: 'rgba(91,97,110,0.2)' }} />
@@ -179,9 +208,14 @@ export default function RegisterPage() {
                 )}
               </div>
 
+              <button type="button" data-testid="send-code" className="text-blue-700 disabled:opacity-50"
+                disabled={pending} onClick={() => void submitRequest()}>{t('sendCode')}</button>
+              <input {...register('code', { required: true })} className="input" autoComplete="one-time-code"
+                required minLength={12} maxLength={12} aria-label={t('code')} placeholder={t('code')} />
+              {notice && <div role="status" className="text-sm">{notice} <Link className="underline" href="/reset-password">{t('login.forgotPassword')}</Link></div>}
               <button
                 type="submit"
-                disabled={isLoading || !accepted}
+                disabled={isLoading || pending || !accepted}
                 className="btn-primary w-full btn-lg"
               >
                 {isLoading ? t('register.submitting') : t('register.submit')}
@@ -190,7 +224,7 @@ export default function RegisterPage() {
 
             <div className="mt-6 text-center text-sm" style={{ color: '#5b616e' }}>
               {t('register.hasAccount')}{' '}
-              <Link href="/login" className="font-semibold" style={{ color: '#0052ff' }}>
+              <Link href={upgrade ? '/login?next=/pricing' : '/login'} className="font-semibold" style={{ color: '#0052ff' }}>
                 {t('register.loginNow')}
               </Link>
             </div>

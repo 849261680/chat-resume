@@ -7,6 +7,7 @@ import {
   deserializeLayoutConfig,
 } from '@/lib/resumeLayoutConfig'
 import type { ResumeTemplateStyle } from '@/types/resumeLayout'
+import { useLocale } from 'next-intl'
 import { useEffect, useState } from 'react'
 import { isResumePrintReady, readPrintPayload } from './printPayload'
 import type { PrintPayload } from './printPayload'
@@ -31,6 +32,9 @@ export default function ResumePrintClient({
   const [payload, setPayload] = useState<PrintPayload | null>(null)
   const [isReady, setIsReady] = useState(false)
   const [previewReady, setPreviewReady] = useState(false)
+
+  const locale = useLocale()
+  useEffect(() => { document.documentElement.lang = locale }, [locale])
 
   useEffect(() => {
     setPreviewReady(false)

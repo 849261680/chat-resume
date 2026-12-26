@@ -30,7 +30,7 @@ export default function SettingsPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [isPasswordSaving, setIsPasswordSaving] = useState(false)
   const [isBillingLoading, setIsBillingLoading] = useState(false)
-  const { plan: currentPlan, subscriptionStatus, failed, retry } = useEntitlements(true)
+  const { plan: currentPlan, subscriptionStatus, subscriptionId, failed, retry } = useEntitlements(true)
   const [paypalPlan, setPayPalPlan] = useState<PayPalPlan | null>(null)
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
@@ -64,12 +64,27 @@ export default function SettingsPage() {
   }, [user, authLoading])
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get('upgrade') === '1') {
+    if (subscriptionStatus === 'REFUNDED') return
+    if (currentPlan && new URLSearchParams(window.location.search).get('upgrade') === '1') {
       setOpenedFromUpgradeLink(true)
       setPlanPickerStep('plans')
       setIsPlanPickerOpen(true)
     }
-  }, [])
+  }, [currentPlan, subscriptionStatus])
+
+  // 取消会立即终止权益，确认后再提交并重新读取账户。
+  const cancelSubscription = async () => {
+    if (!subscriptionId || isBillingLoading || !window.confirm(t('settings.confirmCancel'))) return
+    setIsBillingLoading(true)
+    try {
+      await billingApi.cancelPayPalSubscription(subscriptionId)
+      retry()
+    } catch {
+      toast.error(t('settings.cancelFailed'))
+    } finally {
+      setIsBillingLoading(false)
+    }
+  }
 
   // 用于关闭套餐picker。
   const closePlanPicker = () => {
@@ -195,7 +210,7 @@ export default function SettingsPage() {
 
       {/* Content */}
       <main className="mx-auto w-full max-w-3xl px-6 py-10">
-        <section className="mb-6 flex items-center justify-between rounded-3xl border bg-white p-6">
+        <section className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-3xl border bg-white p-6">
           <div>
             <span>{common('status.currentPlan')} · {currentPlan ? common('status.' + currentPlan) : failed ? '—' : common('actions.loading')}</span>
             {subscriptionStatus && t.has('settings.subscription.' + subscriptionStatus) && (
@@ -203,9 +218,19 @@ export default function SettingsPage() {
             )}
           </div>
           {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
-          <button type="button" className="text-blue-700" onClick={() => setIsPlanPickerOpen(true)}>
-            {t('settings.choosePlan')}
-          </button>
+          <div className="flex flex-wrap gap-4">
+            {subscriptionId && ['ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
+              <button type="button" className="text-red-700 disabled:opacity-50"
+                disabled={isBillingLoading} onClick={cancelSubscription}>
+                {t('settings.cancelSubscription')}
+              </button>
+            )}
+            {subscriptionStatus !== 'REFUNDED' && (
+              <button type="button" className="text-blue-700" onClick={() => setIsPlanPickerOpen(true)}>
+                {t('settings.choosePlan')}
+              </button>
+            )}
+          </div>
         </section>
         <section
           className="p-8"

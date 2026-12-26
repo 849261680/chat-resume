@@ -4727,3 +4727,78 @@ class TestNegativeCases:
             headers=_auth_headers(attacker_token),
         )
         assert resp.status_code == 403
+
+
+@pytest.fixture()
+def paypal_payment(client, monkeypatch, request):
+    """通过验签边界投递沙箱格式的交易事件，每个测试独立订阅。"""
+    from unittest.mock import AsyncMock
+    from app.entrypoints.http import billing
+
+    monkeypatch.setattr(billing.PayPalBillingService, "verify_webhook", AsyncMock())
+    monkeypatch.setattr(billing.settings, "PAYPAL_PLAN_ID", "P-TEST")
+    for key in ("PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET", "PAYPAL_WEBHOOK_ID"):
+        monkeypatch.setattr(billing.settings, key, "test")
+    sid = "I-" + request.node.name
+    email = request.node.name + "@example.com"
+    _register(client, email)
+    _grant_active_subscription(email, sid)
+    headers = _auth_headers(_login(client, email))
+
+    def deliver(kind, day, **resource):
+        """模拟提供商签发的独立通知。"""
+        response = _anonymous_client().post("/api/billing/paypal/webhook", json={
+            "id": f"{sid}-{kind}-{day}", "event_type": kind,
+            "create_time": f"2026-01-{day:02d}T00:00:00Z", "resource": resource,
+        })
+        assert response.status_code == 200, response.text
+        return client.get("/api/billing/entitlements", headers=headers).json()["plan"]
+
+    return sid, headers, deliver
+
+
+def test_paypal_payment_refund(client, paypal_payment):
+    """当前账期全额退款使权益失效，仍可管理正在续费的协议。"""
+    sid, headers, deliver = paypal_payment
+    assert deliver("PAYMENT.SALE.COMPLETED", 1, id=sid + "-A", billing_agreement_id=sid,
+                   state="completed", amount={"total": "10.00", "currency": "USD"}) == "plus"
+    assert deliver("PAYMENT.SALE.REFUNDED", 2, sale_id=sid + "-A", state="completed",
+                   total_refunded_amount={"value": "10.00", "currency": "USD"}) == "free"
+    status = client.get("/api/billing/status", headers=headers).json()
+    assert status["status"] == "REFUNDED"
+    assert not status["is_active"]
+    assert status["subscription_id"] == sid
+
+
+def test_paypal_payment_failure_and_recovery(client, paypal_payment):
+    """失败时提示续费问题，保持原权益，后续付款消除提示。"""
+    sid, headers, deliver = paypal_payment
+    assert deliver("BILLING.SUBSCRIPTION.PAYMENT.FAILED", 2, id=sid, plan_id="P-TEST") == "plus"
+    status = client.get("/api/billing/status", headers=headers).json()
+    assert status["status"] == "PAYMENT_FAILED" and status["is_active"]
+    assert deliver("PAYMENT.SALE.COMPLETED", 3, id=sid + "-B", billing_agreement_id=sid,
+                   state="completed", amount={"total": "10", "currency": "USD"}) == "plus"
+    assert client.get("/api/billing/status", headers=headers).json()["status"] == "ACTIVE"
+
+
+def test_paypal_payment_delayed_and_partial_refund(paypal_payment):
+    """乱序或重复投递按交易归属计算，不影响已续费的新账期。"""
+    sid, _, deliver = paypal_payment
+    sale = dict(billing_agreement_id=sid, state="completed", amount={"total": "10", "currency": "USD"})
+    refund = dict(sale_id=sid + "-A", state="completed", total_refunded_amount={"value": "10", "currency": "USD"})
+    assert deliver("PAYMENT.SALE.REFUNDED", 2, **refund) == "plus"
+    assert deliver("PAYMENT.SALE.COMPLETED", 1, id=sid + "-A", **sale) == "free"
+    assert deliver("PAYMENT.SALE.COMPLETED", 3, id=sid + "-B", **sale) == "plus"
+    assert deliver("PAYMENT.SALE.REFUNDED", 2, **refund) == "plus"
+    assert deliver("PAYMENT.SALE.REFUNDED", 4, sale_id=sid + "-B", state="completed",
+                   total_refunded_amount={"value": "5", "currency": "USD"}) == "plus"
+
+
+def test_paypal_payment_late_sale_notification(paypal_payment):
+    """旧交易的通知生成较晚时，按付款时间判断当前账期。"""
+    sid, _, deliver = paypal_payment
+    sale = dict(billing_agreement_id=sid, state="completed", amount={"total": "10", "currency": "USD"})
+    assert deliver("PAYMENT.SALE.COMPLETED", 3, id=sid + "-B", create_time="2026-01-03T00:00:00Z", **sale) == "plus"
+    assert deliver("PAYMENT.SALE.COMPLETED", 4, id=sid + "-A", create_time="2026-01-01T00:00:00Z", **sale) == "plus"
+    assert deliver("PAYMENT.SALE.REFUNDED", 5, sale_id=sid + "-A", state="completed",
+                   total_refunded_amount={"value": "10", "currency": "USD"}) == "plus"

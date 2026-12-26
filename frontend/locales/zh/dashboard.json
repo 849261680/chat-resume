@@ -21,7 +21,12 @@
     "subtitle": "管理您的个人信息",
     "profileTitle": "个人信息",
     "profileSubtitle": "更新用于简历和面试记录中的身份信息。",
+    "cancelSubscription": "取消订阅",
+    "confirmCancel": "确定取消 PayPal 订阅吗？自动续费将停止，现有 Plus 权益会立即失效。",
+    "cancelFailed": "取消失败，请重试",
     "subscription": {
+      "REFUNDED": "本期已全额退款，Plus 权益已关闭。PayPal 自动续费仍开启。",
+      "PAYMENT_FAILED": "扣款失败，请检查 PayPal 付款方式。Plus 权益暂时保留。",
       "ACTIVE": "订阅生效中",
       "APPROVAL_PENDING": "等待 PayPal 确认",
       "CANCELLED": "订阅已取消",

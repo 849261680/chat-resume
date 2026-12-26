@@ -33,6 +33,7 @@ test('超额简历仍可访问，权益失败可重试，Plus 用户不再看到
   }))
   await page.goto('/zh/settings?billing=success')
   await expect(page.getByText('订阅生效中')).toBeVisible()
+  await expect(page.getByRole('button', { name: '取消订阅' })).toBeVisible()
   await page.getByRole('button', { name: '选择套餐' }).click()
   await expect(page.getByText('当前套餐 · Plus')).toHaveCount(1)
   await expect(page.getByText('Pro', { exact: true })).toHaveCount(0)
@@ -40,4 +41,33 @@ test('超额简历仍可访问，权益失败可重试，Plus 用户不再看到
   await expect(page.getByRole('button', { name: 'Current plan' })).toBeDisabled()
   await expect(page.getByText('Unlimited resumes', { exact: true })).toBeVisible()
   await expect(page.getByText('Pro', { exact: true })).toHaveCount(0)
+})
+
+// 退款后仍能管理续费，确认前和接口失败时均保留原状态。
+test('取消订阅支持放弃确认和失败重试', async ({ page }) => {
+  await registerUser(page, uniqueEmail('cancel'))
+  await page.waitForURL('**/zh/dashboard', { timeout: 25000 })
+  let attempts = 0
+  const subscription = { provider: 'paypal', subscription_id: 'I-TEST', status: 'REFUNDED', is_active: false }
+  await page.route('**/api/billing/status', route => route.fulfill({ json: subscription }))
+  // 首次取消失败，重试成功后同步状态。
+  await page.route('**/api/billing/paypal/subscriptions/I-TEST/cancel', route => {
+    expect(route.request().method()).toBe('POST')
+    if (++attempts === 1) return route.fulfill({ status: 502, json: {} })
+    subscription.status = 'CANCELLED'
+    return route.fulfill({ json: subscription })
+  })
+  await page.goto('/zh/settings?billing=success')
+  await expect(page.getByText(/本期已全额退款/)).toBeVisible()
+  const cancel = page.getByRole('button', { name: '取消订阅' })
+  page.once('dialog', dialog => dialog.dismiss())
+  await cancel.click()
+  expect(attempts).toBe(0)
+  page.on('dialog', dialog => dialog.accept())
+  await cancel.click()
+  await expect(page.getByText('取消失败，请重试')).toBeVisible()
+  await cancel.click()
+  await expect(page.getByText('订阅已取消', { exact: true })).toBeVisible()
+  await expect(cancel).toHaveCount(0)
+  expect(attempts).toBe(2)
 })

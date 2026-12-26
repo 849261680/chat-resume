@@ -21,7 +21,12 @@
     "subtitle": "Manage your profile information",
     "profileTitle": "Profile",
     "profileSubtitle": "Update identity information used in resumes and interview records.",
+    "cancelSubscription": "Cancel subscription",
+    "confirmCancel": "Cancel your PayPal subscription? Automatic renewal will stop and any active Plus benefits will end immediately.",
+    "cancelFailed": "Cancellation failed. Please try again.",
     "subscription": {
+      "REFUNDED": "This payment was fully refunded. Plus benefits have ended. PayPal auto-renewal is still on.",
+      "PAYMENT_FAILED": "Payment failed. Check your PayPal payment method. You still have Plus access for now.",
       "ACTIVE": "Subscription active",
       "APPROVAL_PENDING": "Awaiting PayPal approval",
       "CANCELLED": "Subscription cancelled",

@@ -14,6 +14,7 @@ from app.infra.config import settings
 from app.infra.database import get_db
 from app.models.billing import BillingSubscription
 from app.services.entitlements import active_subscription, get_entitlements
+from app.services.paypal_payments import billing_status
 from app.services.billing_webhook_service import PayPalWebhookService
 from app.services.paypal_billing_service import (
     PayPalBillingConfigurationError,
@@ -28,10 +29,11 @@ _OPEN_PAYPAL_SUBSCRIPTION_STATUSES = {"APPROVAL_PENDING", "ACTIVE"}
 
 def _is_subscription_active(status_value: str | None) -> bool:
     """用于判断订阅有效状态。"""
-    return str(status_value or "").upper() == "ACTIVE"
+    return str(status_value or "").upper() in {"ACTIVE", "PAYMENT_FAILED"}
 
 
 def _subscription_status_payload(
+    db: Session,
     subscription: BillingSubscription | None,
 ) -> dict[str, Any]:
     """用于处理订阅状态载荷。"""
@@ -42,11 +44,12 @@ def _subscription_status_payload(
             "status": "FREE",
             "is_active": False,
         }
+    effective = billing_status(db, subscription)
     return {
         "provider": subscription.provider,
         "subscription_id": subscription.provider_subscription_id,
-        "status": subscription.status,
-        "is_active": _is_subscription_active(subscription.status),
+        "status": effective,
+        "is_active": _is_subscription_active(effective),
     }
 
 
@@ -220,7 +223,7 @@ async def get_billing_status(
 ):
     """返回当前用户的本地订阅状态。"""
     subscription = _current_subscription_for_user(db, current_user["id"])
-    return _subscription_status_payload(subscription)
+    return _subscription_status_payload(db, subscription)
 
 
 @router.get("/paypal/plan")
@@ -289,7 +292,7 @@ async def sync_paypal_subscription(
     db.add(subscription)
     db.commit()
     db.refresh(subscription)
-    return _subscription_status_payload(subscription)
+    return _subscription_status_payload(db, subscription)
 
 
 @router.post("/paypal/subscriptions/{subscription_id}/cancel")
@@ -337,7 +340,7 @@ async def cancel_paypal_subscription(
     db.add(subscription)
     db.commit()
     db.refresh(subscription)
-    return _subscription_status_payload(subscription)
+    return _subscription_status_payload(db, subscription)
 
 
 @router.post("/paypal/webhook")

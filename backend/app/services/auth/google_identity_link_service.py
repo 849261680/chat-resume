@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from app.schemas.auth import PolicyVersion
 from sqlalchemy.orm import Session
 
 from app.models import ProviderIdentity, User
@@ -24,7 +26,7 @@ class GoogleIdentityLinkService:
         """用于初始化当前对象。"""
         self.db = db
 
-    def resolve_user(self, identity: GoogleIdentity) -> User:
+    def resolve_user(self, identity: GoogleIdentity, policy_version: PolicyVersion | None = None) -> User:
         """用于解析用户。"""
         if not identity.email_verified:
             raise GoogleIdentityLinkError("unverified_email")
@@ -44,7 +46,11 @@ class GoogleIdentityLinkService:
         if user:
             return self._bind_identity(user, identity)
 
+        if not policy_version:
+            raise GoogleIdentityLinkError("consent_required")
         user = User(
+            policy_version=policy_version,
+            accepted_at=datetime.now(timezone.utc),
             email=identity.email,
             hashed_password=None,
             full_name=identity.name,

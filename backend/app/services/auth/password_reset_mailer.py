@@ -41,6 +41,20 @@ class SettingsPasswordResetMailer:
             return
         self._send_message(message)
 
+    def send_text(self, *, email: str, subject: str, text: str) -> None:
+        """Deliver account or support notices with server-controlled headers."""
+        if not self.available:
+            raise RuntimeError("mail_unavailable")
+        message = EmailMessage()
+        message["Subject"] = subject
+        message["From"] = self.config.PASSWORD_RESET_EMAIL_FROM
+        message["To"] = email
+        message.set_content(text)
+        if self.config.RESEND_API_KEY.strip():
+            self._send_resend(message)
+            return
+        self._send_message(message)
+
     def _send_resend(self, message: EmailMessage) -> None:
         """用 HTTPS 发信，拒绝重定向和没有投递编号的响应。"""
         response = httpx.post(

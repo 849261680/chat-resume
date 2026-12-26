@@ -1,6 +1,8 @@
 'use client'
 // 用于提供 app/[locale]/settings/page.tsx 模块。
 
+import DeleteAccount from '@/components/rights/DeleteAccount'
+import { RightsLinks } from '@/components/rights/RightsPage'
 import { useState, useEffect } from 'react'
 import { useAuth } from '@/lib/auth'
 import { useRouter } from '@/i18n/navigation'
@@ -224,7 +226,7 @@ export default function SettingsPage() {
           </div>
           {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
           <div className="flex flex-wrap gap-4">
-            {subscriptionId && ['ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
+            {subscriptionId && ['APPROVAL_PENDING', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
               <button type="button" className="text-red-700 disabled:opacity-50"
                 disabled={isBillingLoading} onClick={cancelSubscription}>
                 {t('settings.cancelSubscription')}
@@ -345,6 +347,8 @@ export default function SettingsPage() {
           </section>
         )}
 
+        <DeleteAccount hasPassword={canChangePassword} />
+        <RightsLinks />
       </main>
 
       {isPlanPickerOpen && (
@@ -570,6 +574,7 @@ export default function SettingsPage() {
                   >
                     {isBillingLoading ? t('settings.paypalRedirecting') : t('settings.paypalPay')}
                   </button>
+                  <RightsLinks />
                 </main>
               </div>
             </div>

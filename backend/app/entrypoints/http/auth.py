@@ -23,7 +23,7 @@ from app.infra.security import create_access_token
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
 from app.schemas.auth import (
-    AuthSessionResponse,
+    AuthSessionResponse, DeleteAccount, PolicyVersion, SupportRequest,
     AuthMessageResponse,
     ChangePasswordRequest,
     ForgotPasswordRequest,
@@ -34,6 +34,7 @@ from app.schemas.auth import (
     UserResponse,
     UserUpdate,
 )
+from app.services.auth.account_deletion import delete_account, issue_code, locked_account
 from app.services.auth import (
     OAuthStateService,
     PasswordResetService,
@@ -287,14 +288,14 @@ async def change_password(
 
 
 @router.get("/google/login")
-async def google_login():
+async def google_login(policy_version: PolicyVersion | None = None):
     """用于启动 Google OAuth 授权码流程。"""
     try:
         config = GoogleOAuthConfig.from_settings(settings)
     except GoogleOAuthConfigurationError as exc:
         return _oauth_error_redirect(exc.error_code)
 
-    state_issue = oauth_state_service.issue_state()
+    state_issue = oauth_state_service.issue_state(policy_version)
     authorization_url = GoogleOAuthClient(config).authorization_url(
         state=state_issue.value
     )
@@ -310,7 +311,7 @@ async def google_callback(
 ):
     """用于处理 Google OAuth 回调并签发现有 Cookie 会话。"""
     try:
-        oauth_state_service.consume_state(state)
+        policy_version = oauth_state_service.consume_state(state)
     except OAuthStateError as exc:
         return _oauth_error_redirect(exc.error_code)
 
@@ -324,12 +325,14 @@ async def google_callback(
         google_client = GoogleOAuthClient(config)
         tokens = await google_client.exchange_code(code)
         identity = await google_client.fetch_identity(tokens.access_token)
-        user = GoogleIdentityLinkService(db).resolve_user(identity)
+        user = GoogleIdentityLinkService(db).resolve_user(identity, policy_version)
     except GoogleOAuthConfigurationError as exc:
         return _oauth_error_redirect(exc.error_code)
     except GoogleOAuthAuthenticationError as exc:
         return _oauth_error_redirect(exc.error_code)
     except GoogleIdentityLinkError as exc:
+        if exc.error_code == "consent_required":
+            return RedirectResponse(f"{settings.FRONTEND_URL}/register?consent=required", 302)
         return _oauth_error_redirect(exc.error_code)
 
     response = RedirectResponse(
@@ -433,3 +436,49 @@ async def update_current_user(
         )
 
     return UserResponse.model_validate(updated_user)
+
+
+def _deliver_notice(email: str, subject: str, text: str) -> None:
+    """Fail closed when the mail provider cannot accept a notice."""
+    try:
+        password_reset_mailer.send_text(email=email, subject=subject, text=text)
+    except Exception:
+        logger.warning("account notice delivery failed")
+        raise HTTPException(503, "delivery_unavailable") from None
+
+
+@router.post("/support")
+def contact_support(data: SupportRequest, db: Session = Depends(get_db)):
+    """Route public requests to a private, fixed inbox without trusting sender identity."""
+    if not settings.SUPPORT_INBOX.strip():
+        raise HTTPException(503, "delivery_unavailable")
+    limit(db, "support", str(data.email), 3, 3600, 5)
+    limit(db, "support_total", "all", 30, 86400)
+    _deliver_notice(settings.SUPPORT_INBOX, f"Chat Resume / {data.category}",
+                    f"Unverified contact: {data.email}\nVerify ownership before any action.\n\n{data.message}")
+    return {"sent": True}
+
+
+@router.post("/deletion-code")
+def send_deletion_code(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Send a dedicated deletion challenge only to the signed-in Google account."""
+    uid = current_user["id"]
+    limit(db, "deletion_code", uid, 3, 3600, 10)
+    user = locked_account(db, uid)
+    code = issue_code(user)
+    _deliver_notice(user.email, "Chat Resume | Delete account / 注销账号",
+                    f"Deletion code / 注销验证码: {code}\nValid for 10 minutes. Do not share it. "
+                    "If you did not request this, ignore this email. 有效期十分钟，请勿转发。")
+    db.commit()
+    return {"sent": True}
+
+
+@router.post("/delete-account")
+def close_account(data: DeleteAccount, response: Response,
+                  current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Erase only the signed-in account after a second identity check."""
+    uid = current_user["id"]
+    limit(db, "delete_account", uid, 6, 900, 30)
+    delete_account(db, uid, data.credential)
+    _clear_auth_cookies(response)
+    return {"deleted": True}

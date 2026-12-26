@@ -389,6 +389,7 @@ async function ensureUser(config, cookieJar) {
         email: config.email,
         password: config.password,
         full_name: '性能测速用户',
+        policy_version: '2026-12-26',
       },
       timeoutMs: config.timeoutMs,
       cookieJar,

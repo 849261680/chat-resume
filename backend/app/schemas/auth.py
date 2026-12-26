@@ -6,14 +6,32 @@
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, EmailStr, Field
+
+
+PolicyVersion = Literal["2026-12-26"]
+
+
+class SupportRequest(BaseModel):
+    """Accept only a reply address, category and bounded plain text."""
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    email: EmailStr
+    category: Literal["feedback", "refund", "privacy"]
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class DeleteAccount(BaseModel):
+    """Explicit destructive confirmation and current account credential."""
+    confirmation: Literal["DELETE"]
+    credential: str = Field(min_length=1, max_length=256)
 
 
 class UserCreate(BaseModel):
     """用于校验用户注册时提交的基础字段。"""
 
+    policy_version: PolicyVersion
     email: EmailStr
     password: str = Field(min_length=6)
     full_name: Optional[str] = None

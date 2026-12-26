@@ -59,6 +59,8 @@ class ExportService:
     ) -> ExportArtifact:
         """用于导出简历并返回可下载文件产物。"""
 
+        self.export_dir = os.path.join(settings.UPLOAD_DIR, "exports", str(user_id))
+        os.makedirs(self.export_dir, exist_ok=True)
         filepath = await self._render_resume_file(
             resume_content=resume_content,
             export_format=export_format,

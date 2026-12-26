@@ -62,6 +62,10 @@ class User(Base):
     hashed_password: Mapped[str | None] = mapped_column(String, nullable=True)
     full_name: Mapped[str | None] = mapped_column(String, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    policy_version: Mapped[str | None] = mapped_column(String(32))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deletion_digest: Mapped[str | None] = mapped_column(String(64))
+    deletion_expires: Mapped[int | None] = mapped_column()
     is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

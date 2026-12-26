@@ -13,6 +13,7 @@ from app.entrypoints.http.deps import get_current_user
 from app.infra.config import settings
 from app.infra.database import get_db
 from app.models.billing import BillingSubscription
+from app.services.auth.account_deletion import locked_account
 from app.services.entitlements import active_subscription, get_entitlements
 from app.services.paypal_payments import billing_status
 from app.services.billing_webhook_service import PayPalWebhookService
@@ -146,6 +147,8 @@ async def create_paypal_subscription(
     db: Session = Depends(get_db),
 ):
     """为当前登录用户创建 PayPal 订阅并返回 PayPal 审批链接。"""
+    # Serialize new checkout with deletion until the pending agreement is recorded.
+    locked_account(db, current_user["id"])
     existing_subscription = _open_paypal_subscription(db, current_user["id"])
     if existing_subscription is not None:
         existing_checkout = _paypal_checkout_payload(existing_subscription)

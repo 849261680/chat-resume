@@ -111,7 +111,7 @@ def test_verified_google_email_creates_google_only_user(db: Session):
             sub="fresh-google-sub",
             email="fresh@example.com",
             name="Fresh Google User",
-        )
+        ), policy_version="2026-12-26"
     )
 
     assert resolved_user.email == "fresh@example.com"
@@ -248,3 +248,12 @@ def test_existing_google_sub_does_not_rebind_to_email_matched_user(db: Session):
     provider_identity = db.query(ProviderIdentity).one()
     assert provider_identity.user_id == bound_user.id
     assert provider_identity.user_id != email_matched_user.id
+
+
+def test_google_signup_requires_consent(db: Session):
+    """A login click must not create a new account."""
+    with pytest.raises(GoogleIdentityLinkError, match="consent_required"):
+        GoogleIdentityLinkService(db).resolve_user(
+            _google_identity(sub="no-consent", email="new@example.com", name="New")
+        )
+    assert db.query(User).count() == 0

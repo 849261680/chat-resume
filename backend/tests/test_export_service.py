@@ -168,6 +168,7 @@ def test_export_resume_artifact_wraps_rendered_file_and_download_url(
 
     assert artifact.filename == "张三-后端工程师.pdf"
     assert artifact.format == "pdf"
+    assert Path(artifact.filepath).parent == tmp_path / "exports" / "42"
     assert Path(artifact.filepath).exists()
     assert unquote(urlparse(artifact.download_url).path).endswith("/张三-后端工程师.pdf")
 

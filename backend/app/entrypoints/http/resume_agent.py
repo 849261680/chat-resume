@@ -25,6 +25,7 @@ from app.services.agent import (
     ResumeAgentStreamInput,
     ResumeAgentStreamService,
 )
+from app.services.entitlements import release_agent_message, reserve_agent_message
 from app.services.llm import ChatService
 from app.state import AgentSessionStore
 from app.types.stream import (
@@ -198,6 +199,8 @@ async def chat_with_resume_stream(
             },
         )
 
+    usage_id = reserve_agent_message(db, current_user["id"], chat_request.resume_id)
+
     async def generate_stream():
         """用于生成简历 Agent 的流式响应。"""
         stream_started_at = perf_counter()
@@ -233,6 +236,8 @@ async def chat_with_resume_stream(
                     event_id=event_id or "-",
                     content_chars=len(str(payload.get("content") or "")),
                 )
+            if payload.get("error"):
+                release_agent_message(db, usage_id)
             if payload.get("done"):
                 log_stream_phase(
                     "stream_done",

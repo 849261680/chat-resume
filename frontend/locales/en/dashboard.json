@@ -2,17 +2,30 @@
   "dashboard": {
     "title": "Dashboard"
   },
+  "quota": {
+    "title": "Plan limits",
+    "resumes": "Free stores up to 3 resumes. Edit or export existing resumes, delete one to free a slot, or upgrade to Plus.",
+    "monthly_interviews": "All 3 interviews used this month. Starts and retries count even if deleted. Try next month or upgrade to Plus.",
+    "monthly_ai": "All 10 AI messages used this month. Wait until next month or upgrade to 200 per month.",
+    "monthly_targets": "You have used 2 distinct job descriptions this month. Continue with those roles or upgrade for more.",
+    "plus_ai": "All 200 Plus AI messages used. Your allowance resets next month (UTC).",
+    "active_subscription_required": "Image recognition requires Plus. You can still paste the job description as text.",
+    "upgrade": "View Plus plan",
+    "dismiss": "Not now",
+    "close": "Got it",
+    "usage": "AI messages this month (UTC) · {used} / {limit}"
+  },
   "pricing": {
     "title": "Choose your plan",
     "subtitle": "Unlock the job-search workflow you need, from resume optimization to mock interviews.",
     "plans": {
       "free": {
         "tagline": "Start improving resumes",
-        "features": ["Resume editor and preview", "Basic AI optimization", "PDF export"]
+        "features": ["Up to 3 saved resumes", "10 AI messages and 2 distinct job descriptions per month", "3 interview starts or retries per month", "Editing, preview and PDF export"]
       },
       "plus": {
         "tagline": "Unlock more optimization",
-        "features": ["Everything in Free", "Unlimited resumes", "Unlimited mock interviews", "Extract job descriptions from images"]
+        "features": ["Unlimited resumes", "200 AI messages per month", "Unlimited target roles", "Unlimited mock interviews", "Job image recognition and PDF export"]
       }
     }
   },
@@ -40,7 +53,7 @@
     "switchTo": "Switch to {plan}",
     "backToPlans": "Back to plans",
     "confirmSubscription": "Confirm subscription",
-    "checkoutDescription": "Plus includes unlimited resumes, unlimited mock interviews and job description image recognition.",
+    "checkoutDescription": "Plus includes 200 AI messages per month, unlimited resumes, target roles and mock interviews, and job image recognition. Renews monthly. Access ends immediately on cancellation.",
     "subtotal": "Subtotal",
     "total": "Total due",
     "contact": "Contact information",

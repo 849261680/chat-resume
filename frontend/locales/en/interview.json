@@ -6,7 +6,7 @@
     "mockTitle": "Mock interview",
     "startNewInterview": "Start new interview",
     "startNewInterviewHint": "Choose a role and resume\nthen start practice",
-    "listSummary": "{total} records · Free includes {limit} per month · {used} completed this month",
+    "listSummary": "{total} records · Free includes {limit} per month · {used} starts or retries this month",
     "listSummaryPlus": "{total} records · Plus includes unlimited interviews",
     "scoreSuffix": "pts",
     "searchPlaceholder": "Search role or company...",

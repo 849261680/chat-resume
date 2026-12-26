@@ -32,7 +32,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.infra.database import Base, get_db
 from app.main import app
-from app.models.billing import BillingSubscription
+from app.models.billing import BillingSubscription, BillingUsage
 from app.models.interview import InterviewSession, InterviewTurn
 from app.models.resume import ResumeChatMessage, ResumeUploadJob
 from app.models.user import ProviderIdentity, User
@@ -68,9 +68,9 @@ app.dependency_overrides[get_db] = _override_get_db
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(autouse=True)
 def _create_tables():
-    """在整个测试会话开始时建表，结束时销毁。"""
+    """每例独立建表，避免复用账号的上一个测试耗尽额度。"""
     Base.metadata.create_all(bind=_engine)
     yield
     Base.metadata.drop_all(bind=_engine)
@@ -986,42 +986,52 @@ class TestBilling:
         email = "limits@example.com"
         _register(client, email)
         headers = _auth_headers(_login(client, email))
-        for index in range(4):
+        for index in range(3):
             response = client.post("/api/resumes/", headers=headers, json={
                 "title": str(index), "content": _empty_resume_content(),
             })
             assert response.status_code == 200
+        payload = {"title": "fourth", "content": _empty_resume_content()}
+        blocked = client.post("/api/resumes/", headers=headers, json=payload)
+        assert blocked.status_code == 402
+        assert blocked.json()["detail"] == "resumes"
+        upload = client.post("/api/upload/resume", headers=headers, files={"file": ("test.txt", b"test")})
+        assert upload.status_code == 402
+        assert client.get("/api/resumes/", headers=headers).status_code == 200
         free = client.get(path, headers=headers).json()
         assert free["plan"] == "free"
-        assert free["entitlements"]["resumes"] == {"used": 4, "limit": 3, "remaining": 0}
+        assert free["entitlements"]["resumes"] == {"used": 3, "limit": 3, "remaining": 0}
         assert free["entitlements"]["jd_ocr"] is False
         assert free["entitlements"]["pdf_export"] is True
         assert free["entitlements"]["monthly_interviews"]["limit"] == 3
         _grant_active_subscription(email)
+        assert client.post("/api/resumes/", headers=headers, json=payload).status_code == 200
         plus = client.get(path, headers=headers).json()
         assert plus["plan"] == "plus"
         assert plus["entitlements"]["resumes"] == {"used": 4, "limit": None, "remaining": None}
         assert plus["entitlements"]["jd_ocr"] is True
+        with _TestingSession() as db:
+            db.query(BillingSubscription).filter_by(provider_subscription_id="I-PLUS").update({"status": "CANCELLED"})
+            db.commit()
+        items = client.get("/api/resumes/", headers=headers).json()
+        assert len(items) == 4
+        assert client.get(f"/api/resumes/{items[0]['id']}", headers=headers).is_success
+        assert client.post("/api/resumes/", headers=headers, json=payload).status_code == 402
         _register(client, "other@example.com")
         other = _auth_headers(_login(client, "other@example.com"))
         assert client.get(path, headers=other).json()["entitlements"]["resumes"]["used"] == 0
 
-    def test_monthly_interviews_count_only_this_month_completed(self, client):
-        """排除之前月份和本月放弃的场次。"""
+    def test_monthly_interviews_count_only_this_month(self, client):
+        """按 UTC 自然月计算，排除以前月份的用量。"""
         email = "monthly@example.com"
         _register(client, email)
         headers = _auth_headers(_login(client, email))
-        resume = client.post("/api/resumes/", headers=headers, json={
-            "title": "sample", "content": _empty_resume_content(),
-        }).json()
         now = datetime.now(timezone.utc)
         previous = now.replace(day=1) - timedelta(days=1)
         with _TestingSession() as db:
             user = db.query(User).filter(User.email == email).one()
-            for status, end in [("completed", previous), ("abandoned", now), ("completed", now)]:
-                db.add(InterviewSession(
-                    user_id=user.id, resume_id=resume["id"], status=status, ended_at=end,
-                ))
+            for moment in [previous, now]:
+                db.add(BillingUsage(user_id=user.id, feature="monthly_interviews", created_at=moment))
             db.commit()
         result = client.get("/api/billing/entitlements", headers=headers).json()
         assert result["entitlements"]["monthly_interviews"] == {
@@ -4802,3 +4812,69 @@ def test_paypal_payment_late_sale_notification(paypal_payment):
     assert deliver("PAYMENT.SALE.COMPLETED", 4, id=sid + "-A", create_time="2026-01-01T00:00:00Z", **sale) == "plus"
     assert deliver("PAYMENT.SALE.REFUNDED", 5, sale_id=sid + "-A", state="completed",
                    total_refunded_amount={"value": "10", "currency": "USD"}) == "plus"
+
+
+def test_interview_quota_covers_retry_and_delete(client):
+    """开始和重练共享额度，删除历史不恢复次数，升级立即解锁。"""
+    email = "quota-interview@example.com"
+    _register(client, email)
+    headers = _auth_headers(_login(client, email))
+    resume = client.post("/api/resumes/", headers=headers, json={
+        "title": "test", "content": _empty_resume_content(),
+    }).json()
+    path = "/api/interviews/"
+    payload = {"resume_id": resume["id"]}
+    first = client.post(path, headers=headers, json=payload).json()["session"]["id"]
+    retry = f"{path}{first}/retry"
+    second = client.post(retry, headers=headers).json()["session"]["id"]
+    assert client.delete(f"{path}{second}", headers=headers).is_success
+    assert client.post(path, headers=headers, json=payload).is_success
+    assert client.post(retry, headers=headers).status_code == 402
+    assert client.post(path, headers=headers, json=payload).status_code == 402
+    assert client.get(f"{path}{first}", headers=headers).is_success
+    _grant_active_subscription(email, "I-QUOTA")
+    assert client.post(retry, headers=headers).is_success
+
+
+def test_agent_quota_by_message_and_distinct_target(client, monkeypatch):
+    """同一 JD 继续交流不重复扣岗位额度，失败释放，升级后恢复。"""
+    from app.entrypoints.http.resume_agent import ResumeAgentStreamService
+
+    async def generate(self, request):
+        """模拟流式模型成功或失败，不发起外部推理。"""
+        yield {"done": True, "event_type": "done", "error": "failed" if request.message == "fail" else ""}
+
+    monkeypatch.setattr(ResumeAgentStreamService, "stream_events", generate)
+    email = "agent-quota@example.com"
+    _register(client, email)
+    headers = _auth_headers(_login(client, email))
+    resumes = []
+    for target in ["a", "b", "c"]:
+        content = _empty_resume_content()
+        content["job_application"]["jd_text"] = target
+        resumes.append(client.post("/api/resumes/", headers=headers, json={
+            "title": target, "content": content,
+        }).json()["id"])
+
+    def send(index, message="optimize"):
+        """按简历发送一次新的 Agent 请求。"""
+        return client.post("/api/ai/chat/stream", headers=headers, json={
+            "resume_id": resumes[index], "message": message,
+        })
+
+    assert send(2, "fail").is_success
+    assert send(0).is_success and send(1).is_success
+    assert send(2).status_code == 402
+    for _ in range(8):
+        assert send(0).is_success
+    assert send(0).status_code == 402
+    usage = client.get("/api/billing/entitlements", headers=headers).json()["entitlements"]
+    assert usage["monthly_ai"]["used"] == 10 and usage["monthly_targets"]["used"] == 2
+    _grant_active_subscription(email, "I-AGENT-QUOTA")
+    assert send(2).is_success
+    with _TestingSession() as db:
+        user = db.query(User).filter_by(email=email).one()
+        db.add_all([BillingUsage(user_id=user.id, feature="monthly_ai") for _ in range(189)])
+        db.commit()
+    blocked = send(2)
+    assert blocked.status_code == 402 and blocked.json()["detail"] == "plus_ai"

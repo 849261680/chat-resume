@@ -234,6 +234,8 @@ export interface Membership {
   entitlements: {
     resumes: Allowance
     monthly_interviews: Allowance
+    monthly_ai?: Allowance
+    monthly_targets?: Allowance
     jd_ocr: boolean
     pdf_export: boolean
   }

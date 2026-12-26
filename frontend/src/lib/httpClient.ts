@@ -46,6 +46,15 @@ export async function fetchWithTimeout(
   }
 }
 
+// 让普通请求和流式请求共用套餐弹窗，并向原调用方返回本地化提示。
+export function quotaMessage(code: string): string {
+  const detail = { code, message: code }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('billing-quota', { detail }))
+  }
+  return detail.message
+}
+
 // 处理 API 响应，并保留后端 detail 作为用户可见错误。
 export async function handleApiResponse<T>(
   response: Response,
@@ -54,6 +63,9 @@ export async function handleApiResponse<T>(
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}))
     const detail = errorData.detail
+    if (response.status === 402 || detail === 'active_subscription_required') {
+      throw new Error(quotaMessage(detail))
+    }
     const message =
       typeof detail === 'string'
         ? detail

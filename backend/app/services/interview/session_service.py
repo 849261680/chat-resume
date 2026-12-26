@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, noload
 
 from app.models import InterviewSession, InterviewTurn
 from app.services.domain import ResumeService
+from app.services.entitlements import reserve_interview
 from app.services.errors import ServiceNotFoundError, ServicePermissionError
 from app.services.interview.serializer import serialize_session_summary
 
@@ -150,6 +151,7 @@ def create_interview_session(
     )
     resolved_jd = jd_text or str(job_application.get("jd_text", "") or "")
 
+    reserve_interview(db, user_id)
     session = InterviewSession(
         user_id=user_id,
         resume_id=resume_id,
@@ -189,6 +191,7 @@ def retry_interview_session(
     resume = get_resume_for_user(db, source_session.resume_id, user_id)
     resume_content = resume.content if isinstance(resume.content, dict) else {}
 
+    reserve_interview(db, user_id)
     session = InterviewSession(
         user_id=user_id,
         resume_id=source_session.resume_id,

@@ -19,6 +19,7 @@ from app.schemas.resume import (
     ResumeCreate,
     dump_resume_content_for_frontend,
 )
+from app.services.entitlements import require_resume_slot
 from app.state.models import AgentEvent, AgentSession
 
 from .file_service import FileService
@@ -43,6 +44,7 @@ class ResumeService:
 
     def create(self, resume_create: ResumeCreate, owner_id: int) -> Resume:
         """用于创建新的简历记录。"""
+        require_resume_slot(self.db, owner_id)
         resume = Resume(
             title=resume_create.title,
             content=self._serialize_content(resume_create.content),

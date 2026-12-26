@@ -27,6 +27,7 @@ from app.infra.config import settings
 from app.infra.database import SessionLocal, get_db
 from app.models.resume import ResumeUploadJob
 from app.schemas.resume import ResumeCreate
+from app.services.entitlements import require_resume_slot
 from app.services.domain import FileService, ResumeService, UploadedFileContent
 from app.services.errors import (
     ServiceError,
@@ -274,6 +275,7 @@ async def upload_resume(
             ),
         )
 
+    require_resume_slot(db, current_user["id"])
     file_service = FileService()
     file_path = None
     request_started_at = perf_counter()

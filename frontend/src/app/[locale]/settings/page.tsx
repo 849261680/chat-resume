@@ -30,7 +30,7 @@ export default function SettingsPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [isPasswordSaving, setIsPasswordSaving] = useState(false)
   const [isBillingLoading, setIsBillingLoading] = useState(false)
-  const { plan: currentPlan, subscriptionStatus, subscriptionId, failed, retry } = useEntitlements(true)
+  const { plan: currentPlan, subscriptionStatus, subscriptionId, entitlements, failed, retry } = useEntitlements(true)
   const [paypalPlan, setPayPalPlan] = useState<PayPalPlan | null>(null)
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
@@ -213,6 +213,11 @@ export default function SettingsPage() {
         <section className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-3xl border bg-white p-6">
           <div>
             <span>{common('status.currentPlan')} · {currentPlan ? common('status.' + currentPlan) : failed ? '—' : common('actions.loading')}</span>
+            {entitlements?.monthly_ai && (
+              <p className="mt-1 text-sm text-gray-600">
+                {t('quota.usage', { used: entitlements.monthly_ai.used, limit: entitlements.monthly_ai.limit ?? 0 })}
+              </p>
+            )}
             {subscriptionStatus && t.has('settings.subscription.' + subscriptionStatus) && (
               <p className="mt-1 text-sm text-gray-600">{t('settings.subscription.' + subscriptionStatus)}</p>
             )}

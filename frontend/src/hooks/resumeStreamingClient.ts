@@ -1,6 +1,6 @@
 // 用于封装 Resume Agent 非 React 网络 streaming session。
 
-import { API_BASE_URL, apiUrl } from '@/lib/httpClient'
+import { API_BASE_URL, apiUrl, quotaMessage } from '@/lib/httpClient'
 import { createStreamingSseSession, type StreamingSseReduction } from './streamingSseSession'
 
 export type ResumeStreamingFetch = typeof fetch
@@ -185,6 +185,10 @@ export class ResumeStreamingClient {
       signal: request.signal,
     })
     if (!response.ok) {
+      if (response.status === 402) {
+        const { detail } = await response.json()
+        throw new ResumeStreamingHttpError(402, quotaMessage(detail))
+      }
       throw new ResumeStreamingHttpError(response.status, `HTTP error! status: ${response.status}`)
     }
     return response

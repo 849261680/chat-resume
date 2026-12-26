@@ -71,3 +71,31 @@ test('取消订阅支持放弃确认和失败重试', async ({ page }) => {
   await expect(cancel).toHaveCount(0)
   expect(attempts).toBe(2)
 })
+
+// 用真实隔离数据库验证配额、关闭提示和进入结账页，全程不创建付款。
+test('免费简历满额后可从付费墙进入 Plus 结账', async ({ page }) => {
+  await registerUser(page, uniqueEmail('quota'))
+  await page.waitForURL('**/zh/dashboard', { timeout: 30000 })
+  const api = process.env.NEXT_PUBLIC_API_URL
+  for (let i = 1; i <= 3; i++) {
+    const response = await page.request.post(`${api}/api/resumes/`, {
+      data: { title: 'Quota-' + i, content: { personal_info: { name: 'Test' } } },
+    })
+    expect(response.ok()).toBeTruthy()
+  }
+  await page.route('**/api/billing/paypal/plan', route => route.fulfill({
+    json: { currency_code: 'USD', price: '10.00' },
+  }))
+  await page.reload()
+  const create = page.getByRole('button', { name: /从空白简历开始/ })
+  await create.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('3 份简历')
+  await dialog.getByRole('button', { name: '暂不升级' }).click()
+  await expect(page.getByText('Quota-1', { exact: true })).toBeVisible()
+  await create.click()
+  await dialog.getByRole('link', { name: '查看 Plus 套餐' }).click()
+  await expect(page.getByText('每月 200 条 AI 消息')).toBeVisible()
+  await page.getByRole('button', { name: 'Plus', exact: true }).click()
+  await expect(page.getByRole('button', { name: '使用 PayPal 支付' })).toBeVisible()
+})

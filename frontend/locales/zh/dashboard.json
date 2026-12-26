@@ -2,17 +2,30 @@
   "dashboard": {
     "title": "仪表板"
   },
+  "quota": {
+    "title": "套餐使用提示",
+    "resumes": "Free 最多保存 3 份简历。你可以编辑或导出现有简历，删除不用的简历腾出名额，或升级 Plus 保存更多。",
+    "monthly_interviews": "本月已使用 3 次面试机会。新建和重练均计次，删除记录不返还额度。可下月再试或升级 Plus。",
+    "monthly_ai": "本月 10 条 AI 消息已用完。下月恢复，或升级至每月 200 条。",
+    "monthly_targets": "本月已使用 2 个不同的岗位描述。可继续优化原岗位，或升级 Plus 使用更多岗位。",
+    "plus_ai": "Plus 本月 200 条 AI 消息已用完，额度将于下月初（UTC）重置。",
+    "active_subscription_required": "岗位截图识别是 Plus 功能。你也可以直接粘贴岗位文字。",
+    "upgrade": "查看 Plus 套餐",
+    "dismiss": "暂不升级",
+    "close": "知道了",
+    "usage": "本月 AI 消息 {used} / {limit} 条（UTC 自然月）"
+  },
   "pricing": {
     "title": "选择适合你的套餐",
     "subtitle": "从简历优化到模拟面试，按需解锁完整求职工作流。",
     "plans": {
       "free": {
         "tagline": "开始优化简历",
-        "features": ["简历编辑与预览", "基础 AI 优化", "PDF 导出"]
+        "features": ["最多保存 3 份简历", "每月 10 条 AI 消息，最多 2 个不同 JD", "每月新建或重练 3 场面试", "编辑、预览与 PDF 导出"]
       },
       "plus": {
         "tagline": "解锁更多优化能力",
-        "features": ["包含 Free 全部功能", "不限简历份数", "不限模拟面试次数", "识别岗位描述图片中的文字"]
+        "features": ["不限简历份数", "每月 200 条 AI 消息", "不限目标岗位数量", "不限模拟面试次数", "岗位截图识别与 PDF 导出"]
       }
     }
   },
@@ -40,7 +53,7 @@
     "switchTo": "切换至 {plan}",
     "backToPlans": "返回套餐",
     "confirmSubscription": "确认订阅",
-    "checkoutDescription": "Plus 月度套餐包含不限份数的简历、模拟面试和岗位描述图片识别。",
+    "checkoutDescription": "Plus 每月含 200 条 AI 消息，不限简历份数、目标岗位和模拟面试次数，支持岗位截图识别。每月自动续费，取消后权益立即失效。",
     "subtotal": "小计",
     "total": "应付合计",
     "contact": "联系信息",

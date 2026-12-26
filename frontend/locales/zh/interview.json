@@ -6,7 +6,7 @@
     "mockTitle": "模拟面试",
     "startNewInterview": "开始面试",
     "startNewInterviewHint": "选择岗位和简历\n开始模拟练习",
-    "listSummary": "共 {total} 场记录 · Free 每月 {limit} 次，本月已完成 {used} 次",
+    "listSummary": "共 {total} 场记录 · Free 每月 {limit} 次，本月新建或重练 {used} 次",
     "listSummaryPlus": "共 {total} 场记录 · Plus 不限面试次数",
     "scoreSuffix": "分",
     "searchPlaceholder": "搜索岗位或公司…",

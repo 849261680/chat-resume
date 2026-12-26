@@ -80,28 +80,16 @@ def test_existing_google_identity_returns_bound_local_user(db: Session):
     assert resolved_user.email == "bound@example.com"
 
 
-def test_verified_google_email_binds_existing_local_user(db: Session):
-    """用于验证verifiedGoogleemailbindsexistinglocal用户。"""
-    user = User(
-        email="existing@example.com",
-        hashed_password="hashed-local-password",
-        full_name="Existing User",
-    )
-    db.add(user)
+def test_never_links_by_email(db: Session):
+    """A verified provider cannot silently acquire an existing account."""
+    db.add(User(email="existing@example.com", hashed_password="hashed-local-password"))
     db.commit()
-    db.refresh(user)
-
-    resolved_user = GoogleIdentityLinkService(db).resolve_user(
-        _google_identity(sub="new-google-sub", email="existing@example.com")
-    )
-
-    assert resolved_user.id == user.id
-    provider_identity = db.query(ProviderIdentity).one()
-    assert provider_identity.user_id == user.id
-    assert provider_identity.provider == "google"
-    assert provider_identity.provider_user_id == "new-google-sub"
-    assert provider_identity.provider_email == "existing@example.com"
-    assert provider_identity.provider_email_verified is True
+    with pytest.raises(GoogleIdentityLinkError) as error:
+        GoogleIdentityLinkService(db).resolve_user(
+            _google_identity(sub="new-google-sub", email="existing@example.com")
+        )
+    assert error.value.error_code == "account_conflict"
+    assert not db.query(ProviderIdentity).count()
 
 
 def test_verified_google_email_creates_google_only_user(db: Session):

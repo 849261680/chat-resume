@@ -31,12 +31,6 @@ export default function LandingPage() {
       desc: t('landing.features.chat.desc'),
       accent: '#0052ff',
     },
-    {
-      icon: <MicrophoneIcon className="w-6 h-6" />,
-      title: t('landing.features.interview.title'),
-      desc: t('landing.features.interview.desc'),
-      accent: '#0052ff',
-    },
   ]
   const stepItems = [
     { step: '01', title: t('landing.steps.upload.title'), desc: t('landing.steps.upload.desc') },
@@ -47,13 +41,11 @@ export default function LandingPage() {
     t('landing.insights.metrics'),
     t('landing.insights.keywords'),
     t('landing.insights.diff'),
-    t('landing.insights.report'),
   ]
   const statItems = [
     { label: t('landing.metrics.parse'), value: '92%', color: '#0052ff' },
     { label: t('landing.metrics.keywords'), value: '↑ 34%', color: '#059669' },
     { label: t('landing.metrics.quantified'), value: '8', color: '#0052ff' },
-    { label: t('landing.metrics.interview'), value: '2.4×', color: '#059669' },
   ]
 
   return (
@@ -64,6 +56,7 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto px-6 flex items-center justify-between h-16">
           <Logo size="sm" />
           <div className="flex items-center gap-3">
+            <Link href="/pricing" className="text-sm font-semibold">{t('nav.pricing')}</Link>
             <LocaleSwitcher compact />
             <Link
               href="/login"
@@ -196,7 +189,7 @@ export default function LandingPage() {
             </p>
           </motion.div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {featureItems.map((item, i) => (
               <motion.div
                 key={i}

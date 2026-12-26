@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.billing import BillingSubscription, BillingUsage
-from app.models.resume import Resume
+from app.models.resume import Resume, ResumeChatMessage
 from app.models.user import User
 from app.services.paypal_payments import current_payment_refunded
 
@@ -78,12 +78,15 @@ def _targets(db: Session, user_id: int):
     ).with_entities(BillingUsage.target).distinct()
 
 
-def reserve_agent_message(db: Session, user_id: int, resume_id: int) -> int:
+def reserve_agent_message(db: Session, user_id: int, resume_id: int, request_id: str | None = None, first_message: str | None = None) -> int:
     """新请求在推理前预占一次，确认、断线回放不重复计费。"""
     plan = _locked_plan(db, user_id)
     resume = db.query(Resume).filter(Resume.id == resume_id, Resume.owner_id == user_id).first()
     if resume is None:
         raise HTTPException(status_code=404, detail="Resume not found")
+    key = sha256(f"{user_id}:{resume_id}:{request_id}".encode()).hexdigest() if request_id else None
+    if key and db.query(BillingUsage).filter_by(request_key=key).first():
+        raise HTTPException(409, "analysis_already_requested")
     if _monthly_usage(db, user_id, "monthly_ai").count() >= plan.monthly_ai:
         detail = "monthly_ai" if plan.name == "free" else "plus_ai"
         raise HTTPException(status_code=402, detail=detail)
@@ -94,8 +97,10 @@ def reserve_agent_message(db: Session, user_id: int, resume_id: int) -> int:
         previous = {row[0] for row in _targets(db, user_id)}
         if target not in previous and len(previous) >= plan.monthly_targets:
             raise HTTPException(status_code=402, detail="monthly_targets")
-    usage = BillingUsage(user_id=user_id, feature="monthly_ai", target=target)
+    usage = BillingUsage(user_id=user_id, feature="monthly_ai", target=target, request_key=key)
     db.add(usage)
+    if first_message:
+        db.add(ResumeChatMessage(resume_id=resume_id, role="user", content=first_message))
     db.flush()
     usage_id = usage.id
     db.commit()

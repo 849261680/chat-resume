@@ -108,9 +108,11 @@ async def test_paypal_billing_service_reads_current_plan_price_from_paypal():
                 json={
                     "id": "P-TESTPLAN",
                     "name": "Chat Resume Plus",
+                    "status": "ACTIVE",
                     "billing_cycles": [
                         {
                             "tenure_type": "REGULAR",
+                            "frequency": {"interval_unit": "MONTH", "interval_count": 1},
                             "pricing_scheme": {
                                 "fixed_price": {
                                     "value": "10.00",

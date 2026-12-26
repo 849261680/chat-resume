@@ -15,6 +15,7 @@ import { getOAuthErrorKey } from '@/lib/oauthErrors'
 import toast from 'react-hot-toast'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/react/24/outline'
 import Logo from '@/components/ui/Logo'
+import { useUpgradeIntent } from '@/hooks/useUpgradeIntent'
 import GoogleContinueLink from '@/components/auth/GoogleContinueLink'
 import LocaleSwitcher from '@/components/i18n/LocaleSwitcher'
 import { useTranslations } from 'next-intl'
@@ -31,7 +32,9 @@ function getSafeNextPath(): string {
   if (!nextPath || !nextPath.startsWith('/') || nextPath.startsWith('//')) {
     return '/dashboard'
   }
-  return stripLocaleFromPath(nextPath)
+  if (nextPath.includes('\\') || /[\u0000-\u001f]/.test(nextPath)) return '/dashboard'
+  const path = stripLocaleFromPath(nextPath)
+  return path.startsWith('//') ? '/dashboard' : path
 }
 
 // 用于去除语言环境from路径。
@@ -56,6 +59,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const { login, isLoading } = useAuth()
   const { register, handleSubmit, formState: { errors } } = useForm<LoginForm>()
+  const upgrade = useUpgradeIntent()
   const t = useTranslations('auth')
 
   // 用于处理onsubmit。
@@ -65,11 +69,11 @@ export default function LoginPage() {
       const success = await login(data.email, data.password)
       if (success) {
         toast.success(t('login.successToast'), { id: 'login' })
-        navigateAfterLogin(getSafeNextPath())
+        navigateAfterLogin(upgrade ? '/settings?upgrade=1&checkout=plus' : getSafeNextPath())
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : t('login.fallbackError')
-      toast.error(message, { id: 'login' })
+      toast.error(message === 'verify_via_password_reset' ? t('verifyLegacy') : message, { id: 'login', duration: 8000 })
     }
   }
 
@@ -110,7 +114,7 @@ export default function LoginPage() {
               <OAuthErrorAlert />
             </Suspense>
 
-            <GoogleContinueLink />
+            <GoogleContinueLink upgrade={upgrade} />
 
             <div className="my-6 flex items-center gap-3">
               <div className="h-px flex-1" style={{ backgroundColor: 'rgba(91,97,110,0.2)' }} />
@@ -174,7 +178,7 @@ export default function LoginPage() {
 
             <div className="mt-6 text-center text-sm" style={{ color: '#5b616e' }}>
               {t('login.noAccount')}{' '}
-              <Link href="/register" className="font-semibold" style={{ color: '#0052ff' }}>
+              <Link href={upgrade ? '/register?next=/pricing' : '/register'} className="font-semibold" style={{ color: '#0052ff' }}>
                 {t('login.registerNow')}
               </Link>
             </div>

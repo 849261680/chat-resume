@@ -11,7 +11,8 @@
     "login": "登录",
     "register": "免费开始",
     "accountSettings": "账户设置",
-    "enterApp": "进入应用"
+    "enterApp": "进入应用",
+    "freePlan": "免费版"
   },
   "localeSwitcher": {
     "label": {
@@ -52,7 +53,7 @@
     "heroPrefix": "让每一份简历",
     "heroHighlight": "精准命中",
     "heroSuffix": "目标岗位",
-    "subtitle": "上传简历，与 AI 对话优化内容，模拟面试练习表达，一站式提升求职竞争力。",
+    "subtitle": "上传简历，与 AI 对话优化内容，一站式提升求职竞争力。",
     "primaryCta": "免费开始使用",
     "secondaryCta": "已有账户，去登录",
     "mockAssistantLabel": "AI Resume Assistant",

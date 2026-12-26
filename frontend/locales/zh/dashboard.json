@@ -1,4 +1,10 @@
 {
+  "syncFailed": "无法确认 PayPal 状态。请重试，或取消未完成的订阅。",
+  "supportPayment": "联系客服",
+  "renewal": "每月自动续费，直到取消。",
+  "priceRetry": "价格暂不可用，点击重试",
+  "checkPending": "向 PayPal 核对未完成的付款",
+  "checkoutRetry": "请核对订阅状态和最新价格后再试。",
   "dashboard": {
     "title": "仪表板"
   },
@@ -17,15 +23,15 @@
   },
   "pricing": {
     "title": "选择适合你的套餐",
-    "subtitle": "从简历优化到模拟面试，按需解锁完整求职工作流。",
+    "subtitle": "选择适合你的简历优化套餐。",
     "plans": {
       "free": {
         "tagline": "开始优化简历",
-        "features": ["最多保存 3 份简历", "每月 10 条 AI 消息，最多 2 个不同 JD", "每月新建或重练 3 场面试", "编辑、预览与 PDF 导出"]
+        "features": ["最多保存 3 份简历", "每月 10 条 AI 消息，最多 2 个不同 JD", "编辑、预览与 PDF 导出"]
       },
       "plus": {
         "tagline": "解锁更多优化能力",
-        "features": ["不限简历份数", "每月 200 条 AI 消息", "不限目标岗位数量", "不限模拟面试次数", "岗位截图识别与 PDF 导出"]
+        "features": ["不限简历份数", "每月 200 条 AI 消息", "不限目标岗位数量", "岗位截图识别与 PDF 导出"]
       }
     }
   },
@@ -33,7 +39,7 @@
     "title": "设置",
     "subtitle": "管理您的个人信息",
     "profileTitle": "个人信息",
-    "profileSubtitle": "更新用于简历和面试记录中的身份信息。",
+    "profileSubtitle": "更新用于简历中的身份信息。",
     "cancelSubscription": "取消订阅",
     "confirmCancel": "确定取消 PayPal 订阅吗？自动续费将停止，现有 Plus 权益会立即失效。",
     "cancelFailed": "取消失败，请重试",
@@ -53,7 +59,7 @@
     "switchTo": "切换至 {plan}",
     "backToPlans": "返回套餐",
     "confirmSubscription": "确认订阅",
-    "checkoutDescription": "Plus 每月含 200 条 AI 消息，不限简历份数、目标岗位和模拟面试次数，支持岗位截图识别。每月自动续费，取消后权益立即失效。",
+    "checkoutDescription": "Plus 每月含 200 条 AI 消息，不限简历份数、目标岗位，支持岗位截图识别。每月自动续费，取消后权益立即失效。",
     "subtotal": "小计",
     "total": "应付合计",
     "contact": "联系信息",

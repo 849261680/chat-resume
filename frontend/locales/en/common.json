@@ -11,7 +11,8 @@
     "login": "Log in",
     "register": "Get started",
     "accountSettings": "Account settings",
-    "enterApp": "Open app"
+    "enterApp": "Open app",
+    "freePlan": "Free"
   },
   "localeSwitcher": {
     "label": {
@@ -52,7 +53,7 @@
     "heroPrefix": "Make every resume",
     "heroHighlight": "match",
     "heroSuffix": "the role",
-    "subtitle": "Upload a resume, improve it with AI chat, practice mock interviews, and strengthen your job search in one workflow.",
+    "subtitle": "Upload a resume, improve it with AI chat, and strengthen your job search in one workflow.",
     "primaryCta": "Get started",
     "secondaryCta": "Already have an account? Log in",
     "mockAssistantLabel": "AI Resume Assistant",

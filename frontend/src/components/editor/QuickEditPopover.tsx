@@ -2,12 +2,15 @@
 // 用于提供简历快速编辑浮层，避免输入时重渲染整个编辑页。
 
 import { ArrowUpIcon, XMarkIcon } from '@heroicons/react/24/outline'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 interface QuickEditPopoverProps {
   selectedText: string
   top: number
   left: number
+  closeLabel: string
+  placeholder: string
+  submitLabel: string
   disabled?: boolean
   onClose: () => void
   onSubmit: (selectedText: string, prompt: string) => void
@@ -18,33 +21,21 @@ export default function QuickEditPopover({
   selectedText,
   top,
   left,
+  closeLabel,
+  placeholder,
+  submitLabel,
   disabled = false,
   onClose,
   onSubmit,
 }: QuickEditPopoverProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const submitButtonRef = useRef<HTMLButtonElement>(null)
+  const [hasPrompt, setHasPrompt] = useState(false)
+  const canSubmit = hasPrompt && !disabled
 
-  // 用于同步非受控输入对应的提交按钮状态。
-  const syncSubmitButton = useCallback(() => {
-    const button = submitButtonRef.current
-    if (!button) return
-    const hasPrompt = Boolean(textareaRef.current?.value.trim())
-    button.disabled = !hasPrompt || disabled
-    button.style.backgroundColor = hasPrompt && !disabled ? '#0052ff' : '#eef0f3'
-    button.style.color = hasPrompt && !disabled ? '#ffffff' : '#9ca3af'
-  }, [disabled])
-
+  // 浮层打开后聚焦输入框。
   useEffect(() => {
-    window.requestAnimationFrame(() => {
-      textareaRef.current?.focus()
-      syncSubmitButton()
-    })
-  }, [syncSubmitButton])
-
-  useEffect(() => {
-    syncSubmitButton()
-  }, [syncSubmitButton])
+    textareaRef.current?.focus()
+  }, [])
 
   // 用于读取非受控 textarea 当前输入并提交给父组件。
   const submitCurrentPrompt = useCallback(() => {
@@ -69,7 +60,7 @@ export default function QuickEditPopover({
     >
       <button
         type="button"
-        aria-label="关闭快速优化"
+        aria-label={closeLabel}
         className="absolute right-2 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-gray-400 transition-colors hover:text-gray-600"
         onPointerDown={(event) => {
           event.preventDefault()
@@ -83,27 +74,26 @@ export default function QuickEditPopover({
       <textarea
         ref={textareaRef}
         defaultValue=""
-        onInput={syncSubmitButton}
+        onChange={(event) => setHasPrompt(Boolean(event.currentTarget.value.trim()))}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault()
             submitCurrentPrompt()
           }
         }}
-        placeholder="输入优化要求"
+        placeholder={placeholder}
         rows={1}
         className="min-h-[30px] w-full resize-none bg-transparent py-1 pl-1 pr-8 text-sm leading-relaxed text-[#0a0b0d] placeholder:text-gray-400 focus:outline-none"
       />
       <div className="-mt-1 flex items-center justify-end">
         <button
-          ref={submitButtonRef}
           type="button"
-          aria-label="发送快速优化"
-          disabled={disabled}
+          aria-label={submitLabel}
+          disabled={!canSubmit}
           className="inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed"
           style={{
-            backgroundColor: '#eef0f3',
-            color: '#9ca3af',
+            backgroundColor: canSubmit ? '#0052ff' : '#eef0f3',
+            color: canSubmit ? '#ffffff' : '#9ca3af',
           }}
           onClick={submitCurrentPrompt}
         >

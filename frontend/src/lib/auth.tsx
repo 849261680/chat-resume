@@ -24,6 +24,7 @@ interface LoginResponse {
 
 // 注册请求接口
 interface RegisterRequest {
+  code: string
   policy_version: string
   email: string
   password: string
@@ -36,7 +37,7 @@ interface AuthContextType {
   isAuthenticated: boolean
   isLoading: boolean
   login: (email: string, password: string) => Promise<boolean>
-  register: (email: string, password: string, version: string) => Promise<boolean>
+  register: (email: string, password: string, version: string, code: string) => Promise<boolean>
   logout: () => void
   updateUser: (userData: Partial<User>) => void
   refreshUser: () => Promise<void>
@@ -127,6 +128,8 @@ class AuthAPI {
       body: JSON.stringify(data),
     })
 
+    if (response.status === 422) throw new Error('policy')
+    if (response.status === 409) throw new Error('conflict')
     return handleApiResponse<User>(response, authMessage('register'))
   }
 
@@ -181,18 +184,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   // 注册函数
-  const register = async (email: string, password: string, version: string): Promise<boolean> => {
+  const register = async (email: string, password: string, version: string, code: string): Promise<boolean> => {
+    await AuthAPI.register({ policy_version: version, email, password, code })
     try {
-      await AuthAPI.register({
-        policy_version: version,
-        email,
-        password,
-      })
-      
-      // 注册成功后自动登录
       return await login(email, password)
-    } catch (error) {
-      console.error('Register error:', error)
+    } catch {
       return false
     }
   }

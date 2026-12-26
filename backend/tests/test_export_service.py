@@ -635,3 +635,9 @@ def test_get_file_url_encodes_chinese_filename_path(tmp_path, monkeypatch):
 
     assert unquote(parsed.path).endswith("/张三-后端工程师.pdf")
     assert parsed.path != unquote(parsed.path)
+
+def test_english_print_routes():
+    """Both print transports must preserve preview language."""
+    service = ExportService(locale="en")
+    assert "locale=en" in service._build_frontend_print_url("data")
+    assert "locale=en" in service._build_frontend_storage_print_url("key")

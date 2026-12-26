@@ -26,6 +26,10 @@ interface ChatInputBoxProps {
   isStreaming: boolean
   /** 输入框占位文字 */
   placeholder: string
+  /** 发送按钮可访问标签 */
+  sendLabel: string
+  /** 停止按钮可访问标签 */
+  stopLabel: string
 }
 
 // 用于渲染聊天输入框，将 inputMessage 状态隔离在组件内部。
@@ -35,6 +39,8 @@ const ChatInputBox = React.memo(forwardRef<ChatInputBoxHandle, ChatInputBoxProps
   isSending,
   isStreaming,
   placeholder,
+  sendLabel,
+  stopLabel,
 }, ref) {
   const [inputMessage, setInputMessage] = useState('')
   const [selectedResumeContext, setSelectedResumeContext] = useState('')
@@ -131,7 +137,7 @@ const ChatInputBox = React.memo(forwardRef<ChatInputBoxHandle, ChatInputBoxProps
         </div>
         <button
           type="button"
-          aria-label={isStreaming ? '停止 Agent' : '发送消息'}
+          aria-label={isStreaming ? stopLabel : sendLabel}
           onClick={isStreaming ? onStop : sendCurrentMessage}
           disabled={!isStreaming && (!hasContent || isSending)}
           className="absolute right-3 bottom-3 w-9 h-9 rounded-full transition-colors flex items-center justify-center disabled:cursor-not-allowed"

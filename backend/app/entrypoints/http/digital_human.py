@@ -314,6 +314,10 @@ async def voice_session_ws(
     if interview_session is None:
         return
 
+    from app.infra.config import settings
+    if not settings.INTERVIEWS_ENABLED:
+        await _close_ws_policy_violation(websocket, "interviews_paused")
+        return
     await websocket.accept()
     logger.info(
         (

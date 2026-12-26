@@ -92,6 +92,14 @@ def serve():
     with HTTPServer(("127.0.0.1", 0), Model) as server:
         os.environ["DEEPSEEK_API_BASE"] = f"http://127.0.0.1:{server.server_port}"
         Thread(target=server.serve_forever, daemon=True).start()
+        from app.entrypoints.http.auth import password_reset_mailer
+
+        def capture(*, email, subject, text):
+            """Capture codes only in the disposable test directory."""
+            import hashlib
+            (ROOT / hashlib.sha256(email.encode()).hexdigest()).write_text(text.splitlines()[0])
+
+        password_reset_mailer.send_text = capture
         uvicorn.run("app.main:app", host="127.0.0.1", port=18080)
 
 

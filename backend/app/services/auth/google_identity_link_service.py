@@ -44,12 +44,13 @@ class GoogleIdentityLinkService:
 
         user = self.db.query(User).filter(User.email == identity.email).first()
         if user:
-            return self._bind_identity(user, identity)
+            raise GoogleIdentityLinkError("account_conflict")
 
         if not policy_version:
             raise GoogleIdentityLinkError("consent_required")
         user = User(
             policy_version=policy_version,
+            email_verified_at=datetime.now(timezone.utc),
             accepted_at=datetime.now(timezone.utc),
             email=identity.email,
             hashed_password=None,

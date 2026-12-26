@@ -44,7 +44,7 @@ import ResumeSelectionOverlay from '@/components/editor/ResumeSelectionOverlay'
 import type { ResumeSelectionOverlayHandle } from '@/components/editor/ResumeSelectionOverlay'
 import UserInputRequestCard from '@/components/editor/UserInputRequestCard'
 import { useLocale, useTranslations } from 'next-intl'
-import { toInterviewLanguage, type AppLocale } from '@/i18n/routing'
+import { type AppLocale } from '@/i18n/routing'
 import type { JobApplication, Project } from '@/types/resume'
 import toast from 'react-hot-toast'
 
@@ -87,6 +87,7 @@ function parseSelectedResumeUserMessage(content: string): SelectedResumeUserMess
 
 /** 渲染用户消息，把选中简历内容降级为外置引用块，把用户要求作为主体。 */
 function UserMessageContent({ content }: { content: string }) {
+  const t = useTranslations('resume.editor')
   const selectedMessage = parseSelectedResumeUserMessage(content)
   if (!selectedMessage) {
     return (
@@ -113,12 +114,12 @@ function UserMessageContent({ content }: { content: string }) {
         <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
           <span className="flex items-center justify-between gap-3">
             <span className="text-[11px] font-semibold leading-none text-[#0052ff]">
-              引用
+              {t('selectedQuote')}
             </span>
             {isContextTruncated && (
               <span className="shrink-0 text-[11px] font-medium text-[#5b616e]">
-                <span className="group-open:hidden">展开全文</span>
-                <span className="hidden group-open:inline">收起</span>
+                <span className="group-open:hidden">{t('expandFull')}</span>
+                <span className="hidden group-open:inline">{t('collapse')}</span>
               </span>
             )}
           </span>
@@ -201,7 +202,6 @@ export default function ResumeEditPage() {
   const locale = useLocale() as AppLocale
   const [panel, setPanel] = useState<'edit' | 'preview' | 'chat'>('edit')
   const [mounted, setMounted] = useState(false)
-  const [isCreatingInterview, setIsCreatingInterview] = useState(false)
   const selectionOverlayRef = useRef<ResumeSelectionOverlayHandle>(null)
   const chatInputBoxRef = useRef<ChatInputBoxHandle>(null)
   const previewPanelRef = useRef<HTMLDivElement>(null)
@@ -343,14 +343,15 @@ export default function ResumeEditPage() {
   useEffect(() => {
     if (!isFirstRun || !resume || firstRunTriggeredRef.current) return
     firstRunTriggeredRef.current = true
+    const url = new URL(window.location.href)
+    url.searchParams.delete('firstRun')
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash)
     if (resume.content.parsing_method === 'fallback') {
       toast.error(t('parseFallback'), { id: 'upload', duration: 7000 })
       return
     }
     const jd = resume.content.job_application
-    if (jd?.jd_text?.trim()) {
-      setFirstRunPhase('analyzing')
-    } else {
+    if (!jd?.jd_text?.trim()) {
       setFirstRunPhase('jd_input')
       setFirstRunTargetCompany(jd?.target_company || '')
       setFirstRunTargetTitle(jd?.target_title || '')
@@ -361,8 +362,8 @@ export default function ResumeEditPage() {
     if (firstRunPhase !== 'analyzing' || firstRunSentRef.current || isSending || isStreaming) return
     setPanel('chat')
     firstRunSentRef.current = true
-    void sendMessageWithContext('', '请分析我的简历与目标岗位的匹配情况。列出3个最主要的岗位差距，然后针对最重要的一个差距，给出一条具体的修改建议并生成可供我确认的修改。')
-  }, [firstRunPhase, isSending, isStreaming, sendMessageWithContext])
+    void sendMessageWithContext('', t('firstRunAnalyzePrompt'), true)
+  }, [firstRunPhase, isSending, isStreaming, sendMessageWithContext, t])
 
   useEffect(() => {
     if (firstRunPhase !== 'analyzing') return
@@ -413,7 +414,7 @@ export default function ResumeEditPage() {
   }, [streamEvents, isStreaming, latestPendingCallId])
 
   const handleFirstRunJdSubmit = useCallback(async () => {
-    if (!resume || !firstRunJdText.trim()) return
+    if (!resume || !firstRunJdText.trim() || firstRunSentRef.current) return
     updateResumeContent('job_application', {
       ...(resume.content.job_application || {}),
       target_company: firstRunTargetCompany.trim(),
@@ -423,33 +424,6 @@ export default function ResumeEditPage() {
     setFirstRunPhase('analyzing')
   }, [firstRunJdText, firstRunTargetCompany, firstRunTargetTitle, resume, updateResumeContent])
 
-  /** 从当前简历直接创建面试 session 并进入面试页。 */
-  const handleStartInterview = useCallback(async () => {
-    if (!resume || isCreatingInterview) return
-    const jobApplication = resume.content.job_application || {}
-    setIsCreatingInterview(true)
-    try {
-      const result = await resumeApi.createInterviewSession({
-        resume_id: resume.id,
-        target_company: jobApplication.target_company?.trim() || undefined,
-        target_title: jobApplication.target_title?.trim() || undefined,
-        jd_text: jobApplication.jd_text?.trim() || undefined,
-        interview_type: 'general',
-        difficulty: 'medium',
-        language: toInterviewLanguage(locale),
-        mode: 'practice',
-      })
-      router.push(`/resume/${resume.id}/interview?session=${result.session.id}`)
-    } catch (error) {
-      toast.error(formatApiErrorMessage(
-        error,
-        { activeSubscriptionRequired: common('errors.activeSubscriptionRequired') },
-        t('startInterviewError'),
-      ))
-    } finally {
-      setIsCreatingInterview(false)
-    }
-  }, [common, isCreatingInterview, locale, resume, router, t])
 
   // 预览区内容防抖：编辑器输入时只更新本地状态，停止输入 300ms 后才重渲染预览
   const previewContent = useDebouncedValue(resume?.content, 300)
@@ -499,29 +473,6 @@ export default function ResumeEditPage() {
             </div>
 
             <div className={styles.actions}>
-              <button
-                onClick={handleStartInterview}
-                disabled={isCreatingInterview}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50"
-                style={{
-                  borderRadius: '56px',
-                  backgroundColor: '#ffffff',
-                  border: '1px solid rgba(91,97,110,0.25)',
-                  color: '#0a0b0d',
-                }}
-              >
-                {isCreatingInterview ? (
-                  <>
-                    <div className="w-4 h-4 rounded-full border-2 border-transparent animate-spin" style={{ borderTopColor: '#0052ff' }} />
-                    <span>{t('startingInterview')}</span>
-                  </>
-                ) : (
-                  <>
-                    <PlayCircleIcon className="w-4 h-4" />
-                    <span>{t('startInterview')}</span>
-                  </>
-                )}
-              </button>
               <ResumeLayoutControls
                 config={layoutConfig}
                 onConfigChange={handleLayoutConfigChange}
@@ -598,6 +549,10 @@ export default function ResumeEditPage() {
           agentPanelRef={agentPanelRef}
           messagesContainerRef={messagesContainerRef}
           pasteLabel={t('pasteSelectionToChat')}
+          quickOptimizeLabel={t('quickOptimize')}
+          quickEditCloseLabel={t('closeQuickOptimize')}
+          quickEditPlaceholder={t('quickEditPlaceholder')}
+          quickEditSubmitLabel={t('sendQuickOptimize')}
           isSending={isSending}
           isStreaming={isStreaming}
           appendToInputMessage={(text) => {
@@ -821,7 +776,7 @@ export default function ResumeEditPage() {
               }}
             >
               <div className="mb-3 flex-shrink-0 pr-12 text-lg font-semibold text-[#0a0b0d]">
-                简历智能体
+                {locale === 'en' ? 'Resume Agent' : '简历智能体'}
               </div>
               <button
                 onClick={handleClearMessages}
@@ -950,6 +905,8 @@ export default function ResumeEditPage() {
                   isSending={isSending}
                   isStreaming={isStreaming}
                   placeholder={t('messagePlaceholder')}
+                  sendLabel={t('sendMessageAria')}
+                  stopLabel={t('stopAgentAria')}
                 />
               </div>
               </motion.div>
@@ -965,19 +922,19 @@ export default function ResumeEditPage() {
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.2 }}
-            className="w-full max-w-md mx-4 bg-white rounded-2xl p-6 shadow-2xl"
+            className="w-full max-w-md min-w-0 max-h-[90vh] overflow-auto mx-4 bg-white rounded-2xl p-6 shadow-2xl"
           >
-            <h2 className="text-xl font-semibold mb-1" style={{ color: '#0a0b0d' }}>补充目标岗位</h2>
+            <h2 className="text-xl font-semibold mb-1" style={{ color: '#0a0b0d' }}>{t('firstRunTitle')}</h2>
             <p className="text-sm mb-5" style={{ color: '#5b616e' }}>
-              简历上传成功！填写目标岗位和 JD，让 Agent 分析最大的岗位差距。
+              {t('firstRunDescription')}
             </p>
             <div className="space-y-3 mb-5">
-              <div className="flex gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 [&>input]:min-w-0">
                 <input
                   type="text"
                   value={firstRunTargetCompany}
                   onChange={e => setFirstRunTargetCompany(e.target.value)}
-                  placeholder="目标公司（选填）"
+                  placeholder={t('firstRunTargetCompanyPlaceholder')}
                   className="flex-1 px-3 py-2 text-sm rounded-lg focus:outline-none"
                   style={{ border: '1px solid rgba(91,97,110,0.25)' }}
                 />
@@ -985,7 +942,7 @@ export default function ResumeEditPage() {
                   type="text"
                   value={firstRunTargetTitle}
                   onChange={e => setFirstRunTargetTitle(e.target.value)}
-                  placeholder="目标岗位（选填）"
+                  placeholder={t('firstRunTargetTitlePlaceholder')}
                   className="flex-1 px-3 py-2 text-sm rounded-lg focus:outline-none"
                   style={{ border: '1px solid rgba(91,97,110,0.25)' }}
                 />
@@ -993,7 +950,7 @@ export default function ResumeEditPage() {
               <textarea
                 value={firstRunJdText}
                 onChange={e => setFirstRunJdText(e.target.value)}
-                placeholder="粘贴职位描述 (JD)..."
+                placeholder={t('firstRunJdPlaceholder')}
                 rows={6}
                 className="w-full px-3 py-2 text-sm rounded-lg focus:outline-none resize-none"
                 style={{ border: '1px solid rgba(91,97,110,0.25)' }}
@@ -1008,7 +965,7 @@ export default function ResumeEditPage() {
                 onMouseEnter={e => { if (firstRunJdText.trim()) e.currentTarget.style.backgroundColor = '#578bfa' }}
                 onMouseLeave={e => { e.currentTarget.style.backgroundColor = '#0052ff' }}
               >
-                开始分析
+                {t('firstRunStartAnalysis')}
               </button>
               <button
                 onClick={() => setFirstRunPhase(null)}
@@ -1017,7 +974,7 @@ export default function ResumeEditPage() {
                 onMouseEnter={e => (e.currentTarget.style.backgroundColor = '#eef0f3')}
                 onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
               >
-                先跳过
+                {t('firstRunSkip')}
               </button>
             </div>
           </motion.div>
@@ -1042,8 +999,8 @@ export default function ResumeEditPage() {
               </svg>
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold" style={{ color: '#0a0b0d' }}>第一轮岗位优化完成</p>
-              <p className="text-xs mt-0.5" style={{ color: '#5b616e' }}>可继续和 Agent 对话，或导出简历。</p>
+              <p className="text-sm font-semibold" style={{ color: '#0a0b0d' }}>{t('firstRunDoneTitle')}</p>
+              <p className="text-xs mt-0.5" style={{ color: '#5b616e' }}>{t('firstRunDoneDescription')}</p>
             </div>
             <button
               onClick={() => setFirstRunPhase(null)}

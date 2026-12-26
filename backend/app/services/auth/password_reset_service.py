@@ -48,6 +48,7 @@ class PasswordResetService:
         user = self.db.query(User).filter(User.id == reset_token.user_id).first()
         if user is None or not user.is_active:
             return False
+        user.email_verified_at = datetime.now(timezone.utc)
         self._replace_password(user, new_password)
         return True
 

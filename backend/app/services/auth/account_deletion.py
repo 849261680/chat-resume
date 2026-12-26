@@ -100,6 +100,7 @@ def delete_account(db: Session, uid: int, credential: str) -> None:
         db.query(model).filter_by(user_id=uid).delete(False)
     resumes.delete(False)
     user.email = f"{secrets.token_hex(20)}@deleted.invalid"
+    user.email_verified_at = None
     user.full_name = user.hashed_password = user.deletion_digest = None
     user.deletion_expires = None
     user.is_active = user.is_superuser = False

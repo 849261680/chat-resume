@@ -249,8 +249,7 @@ interface BillingStatus {
 }
 
 interface PayPalPlan {
-  id: string
-  name: string
+  interval: string
   price: string
   currency_code: string
 }
@@ -432,6 +431,7 @@ class ResumeAPI {
     format: 'pdf' | 'docx' | 'html',
     template: string = 'default',
     layoutConfig?: ResumeLayoutConfig | Record<string, unknown>,
+    locale = 'zh',
   ): Promise<ExportResponse> {
     const response = await apiFetch(`/api/resumes/${id}/export`, {
       method: 'POST',
@@ -440,6 +440,7 @@ class ResumeAPI {
       },
       body: JSON.stringify({
         format,
+        locale,
         template,
         layout_config: layoutConfig,
       }),
@@ -582,17 +583,21 @@ class BillingAPI {
   // 用于获取paypal套餐。
   static async getPayPalPlan(): Promise<PayPalPlan> {
     const response = await apiFetch('/api/billing/paypal/plan')
-    return handleApiResponse<PayPalPlan>(response)
+    const plan = await handleApiResponse<PayPalPlan>(response)
+    if (plan.interval !== 'MONTH' || plan.currency_code !== 'USD' || !(Number(plan.price) > 0)) {
+      throw new Error('invalid_price')
+    }
+    return plan
   }
 
   // 用于创建paypalsubscription。
-  static async createPayPalSubscription(): Promise<PayPalSubscriptionCheckout> {
+  static async createPayPalSubscription(plan: PayPalPlan): Promise<PayPalSubscriptionCheckout> {
     const response = await apiFetch('/api/billing/paypal/subscriptions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code }),
     })
     return handleApiResponse<PayPalSubscriptionCheckout>(response)
   }

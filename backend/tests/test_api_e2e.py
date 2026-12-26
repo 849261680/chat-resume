@@ -93,6 +93,9 @@ def _register(
 ):
     """用于处理register。"""
     payload = {"email": email, "password": password, "policy_version": "2026-12-26"}
+    from app.entrypoints.http.auth import issue_signup_code
+    with _TestingSession() as db:
+        payload["code"] = issue_signup_code(db, email)
     if full_name:
         payload["full_name"] = full_name
     return client.post("/api/auth/register", json=payload)
@@ -982,7 +985,27 @@ class TestAuthenticationMiddleware:
         assert resp.json()["detail"] == "Could not validate credentials"
 
 
+class QuotedPlan:
+    """Supply a monthly price for checkout provider fixtures."""
+
+    async def get_plan(self):
+        """Return the plan displayed at confirmation."""
+        return {"price": "10.00", "currency_code": "USD"}
+
+
 class TestBilling:
+    def test_checkout_requires_price(self, client, monkeypatch):
+        """An unknown or changed price must not authorize creation."""
+        from app.entrypoints.http import billing
+        monkeypatch.setattr(billing, "PayPalBillingService", QuotedPlan)
+        _register(client, "quote@example.com")
+        headers = _auth_headers(_login(client, "quote@example.com"))
+        for price in ("", "8.00"):
+            response = client.post("/api/billing/paypal/subscriptions", headers=headers,
+                                   json={"price": price, "currency_code": "USD"})
+            assert response.status_code == 409
+
+
     def test_entitlements_are_scoped_and_keep_existing_resumes(self, client):
         """免费超额仍能访问原有数据，升级后不限量，其他用户独立计数。"""
         path = "/api/billing/entitlements"
@@ -1025,7 +1048,7 @@ class TestBilling:
         other = _auth_headers(_login(client, "other@example.com"))
         assert client.get(path, headers=other).json()["entitlements"]["resumes"]["used"] == 0
 
-    def test_monthly_interviews_count_only_this_month(self, client):
+    def test_monthly_interviews_count_only_this_month(self, client, enabled_interviews):
         """按 UTC 自然月计算，排除以前月份的用量。"""
         email = "monthly@example.com"
         _register(client, email)
@@ -1053,7 +1076,7 @@ class TestBilling:
         """用于验证createPayPal订阅returnsapprovalurl。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 assert user_id > 0
@@ -1076,7 +1099,7 @@ class TestBilling:
         resp = client.post(
             "/api/billing/paypal/subscriptions",
             headers=_auth_headers(token),
-            json={},
+            json={"price": "10.00", "currency_code": "USD"},
         )
 
         assert resp.status_code == 200
@@ -1093,7 +1116,7 @@ class TestBilling:
         """用于验证createPayPal订阅persistscheckout状态。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 assert user_id > 0
@@ -1116,7 +1139,7 @@ class TestBilling:
         create_resp = client.post(
             "/api/billing/paypal/subscriptions",
             headers=headers,
-            json={},
+            json={"price": "10.00", "currency_code": "USD"},
         )
         status_resp = client.get("/api/billing/status", headers=headers)
 
@@ -1178,8 +1201,14 @@ class TestBilling:
         """用于验证createPayPal订阅reusespendingcheckout。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             calls = 0
+
+            async def get_subscription(self, *, subscription_id: str):
+                """Only an approval URL freshly returned by PayPal may be used."""
+                return {"status": "APPROVAL_PENDING", "subscription_id": subscription_id,
+                        "raw_payload": {"plan_id": billing_routes.settings.PAYPAL_PLAN_ID,
+                                        "links": [{"rel": "approve", "href": "https://www.paypal.com/new"}]}}
 
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
@@ -1203,17 +1232,17 @@ class TestBilling:
         first_resp = client.post(
             "/api/billing/paypal/subscriptions",
             headers=headers,
-            json={},
+            json={"price": "10.00", "currency_code": "USD"},
         )
         second_resp = client.post(
             "/api/billing/paypal/subscriptions",
             headers=headers,
-            json={},
+            json={"price": "10.00", "currency_code": "USD"},
         )
 
         assert first_resp.status_code == 200
         assert second_resp.status_code == 200
-        assert second_resp.json() == first_resp.json()
+        assert second_resp.json()["approval_url"] == "https://www.paypal.com/new"
         assert FakePayPalBillingService.calls == 1
 
     def test_create_paypal_subscription_recovers_from_concurrent_insert(
@@ -1222,7 +1251,7 @@ class TestBilling:
         """用于验证createPayPal订阅recoversfromconcurrentinsert。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1271,7 +1300,7 @@ class TestBilling:
         resp = client.post(
             "/api/billing/paypal/subscriptions",
             headers=headers,
-            json={},
+            json={"price": "10.00", "currency_code": "USD"},
         )
 
         assert resp.status_code == 200, resp.text
@@ -1286,7 +1315,7 @@ class TestBilling:
         """用于验证getPayPalplanreturnscurrentproviderprice。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def get_plan(self):
                 """用于获取plan。"""
                 return {
@@ -1301,28 +1330,16 @@ class TestBilling:
             "PayPalBillingService",
             FakePayPalBillingService,
         )
-        _register(client, "billing_plan@example.com", full_name="Billing Plan")
-        token = _login(client, "billing_plan@example.com")
-
-        resp = client.get(
-            "/api/billing/paypal/plan",
-            headers=_auth_headers(token),
-        )
-
+        resp = client.get("/api/billing/paypal/plan")
         assert resp.status_code == 200
-        assert resp.json() == {
-            "id": "P-TESTPLAN",
-            "name": "Chat Resume Plus",
-            "price": "10.00",
-            "currency_code": "USD",
-        }
+        assert resp.json() == {"price": "10.00", "currency_code": "USD", "interval": "MONTH"}
 
     def test_paypal_webhook_rejects_invalid_signature_without_login(self, monkeypatch):
         """用于验证PayPalwebhookrejectsinvalidsignaturewithoutlogin。"""
         from app.entrypoints.http import billing as billing_routes
         from app.services.paypal_billing_service import PayPalBillingError
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def verify_webhook(self, *, headers: dict, event: dict) -> None:
                 """用于处理verifywebhook。"""
                 assert event["event_type"] == "BILLING.SUBSCRIPTION.ACTIVATED"
@@ -1359,7 +1376,7 @@ class TestBilling:
         """用于验证PayPal订阅activatedwebhookupdates计费状态。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1386,7 +1403,7 @@ class TestBilling:
         create_resp = client.post(
             "/api/billing/paypal/subscriptions",
             headers=headers,
-            json={},
+            json={"price": "10.00", "currency_code": "USD"},
         )
         assert create_resp.status_code == 200
 
@@ -1427,7 +1444,7 @@ class TestBilling:
         """用于验证PayPalwebhookbeforelocal订阅canbereplayed。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1480,7 +1497,7 @@ class TestBilling:
             client.post(
                 "/api/billing/paypal/subscriptions",
                 headers=headers,
-                json={},
+                json={"price": "10.00", "currency_code": "USD"},
             ).status_code
             == 200
         )
@@ -1506,7 +1523,7 @@ class TestBilling:
         """用于验证syncPayPal订阅updates状态fromprovider。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1542,7 +1559,7 @@ class TestBilling:
         create_resp = client.post(
             "/api/billing/paypal/subscriptions",
             headers=headers,
-            json={},
+            json={"price": "10.00", "currency_code": "USD"},
         )
         assert create_resp.status_code == 200
 
@@ -1567,7 +1584,7 @@ class TestBilling:
         """用于验证syncPayPal订阅rejectsunexpectedplanid。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1604,7 +1621,7 @@ class TestBilling:
             client.post(
                 "/api/billing/paypal/subscriptions",
                 headers=headers,
-                json={},
+                json={"price": "10.00", "currency_code": "USD"},
             ).status_code
             == 200
         )
@@ -1628,7 +1645,7 @@ class TestBilling:
         """用于验证PayPalwebhookrejectsunexpectedplanid。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1655,7 +1672,7 @@ class TestBilling:
             client.post(
                 "/api/billing/paypal/subscriptions",
                 headers=headers,
-                json={},
+                json={"price": "10.00", "currency_code": "USD"},
             ).status_code
             == 200
         )
@@ -1695,7 +1712,7 @@ class TestBilling:
         """用于验证syncdoesnoterasewebhook事件ordering。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1736,7 +1753,7 @@ class TestBilling:
             client.post(
                 "/api/billing/paypal/subscriptions",
                 headers=headers,
-                json={},
+                json={"price": "10.00", "currency_code": "USD"},
             ).status_code
             == 200
         )
@@ -1802,7 +1819,7 @@ class TestBilling:
         """用于验证cancelPayPal订阅updateslocal状态。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def cancel_subscription(self, *, subscription_id: str):
                 """用于处理cancel订阅。"""
                 assert subscription_id == "I-CANCEL-ENDPOINT"
@@ -1841,7 +1858,7 @@ class TestBilling:
         """用于验证PayPal订阅cancelledwebhookdeactivates计费状态。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1868,7 +1885,7 @@ class TestBilling:
             client.post(
                 "/api/billing/paypal/subscriptions",
                 headers=headers,
-                json={},
+                json={"price": "10.00", "currency_code": "USD"},
             ).status_code
             == 200
         )
@@ -1913,7 +1930,7 @@ class TestBilling:
         """用于验证PayPalolderwebhook事件doesnotoverwritenewer状态。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -1940,7 +1957,7 @@ class TestBilling:
             client.post(
                 "/api/billing/paypal/subscriptions",
                 headers=headers,
-                json={},
+                json={"price": "10.00", "currency_code": "USD"},
             ).status_code
             == 200
         )
@@ -1985,7 +2002,7 @@ class TestBilling:
         """用于验证PayPalduplicatewebhook事件idisignored。"""
         from app.entrypoints.http import billing as billing_routes
 
-        class FakePayPalBillingService:
+        class FakePayPalBillingService(QuotedPlan):
             async def create_subscription(self, *, user_id: int):
                 """用于创建订阅。"""
                 return {
@@ -2012,7 +2029,7 @@ class TestBilling:
             client.post(
                 "/api/billing/paypal/subscriptions",
                 headers=headers,
-                json={},
+                json={"price": "10.00", "currency_code": "USD"},
             ).status_code
             == 200
         )
@@ -2391,6 +2408,21 @@ class TestResumeCRUD:
         assert resp.status_code == 200, resp.text
         return resp.json()
 
+    def test_first_analysis_once(self):
+        """Replayed analysis reserves once and failed runs can retry."""
+        from app.services.entitlements import reserve_agent_message, release_agent_message
+        from fastapi import HTTPException
+        resume = self._create_resume()
+        with _TestingSession() as db:
+            uid = db.query(User).one().id
+            usage = reserve_agent_message(db, uid, resume["id"], "first")
+            with pytest.raises(HTTPException) as error:
+                reserve_agent_message(db, uid, resume["id"], "first")
+            assert error.value.status_code == 409
+            release_agent_message(db, usage)
+            reserve_agent_message(db, uid, resume["id"], "first")
+            reserve_agent_message(db, uid, resume["id"], "second")
+
     def test_create_resume_returns_resume(self):
         """用于验证create简历returns简历。"""
         body = self._create_resume("测试简历")
@@ -2663,6 +2695,7 @@ class TestResumeCRUD:
             db.close()
 
 
+@pytest.mark.usefixtures("enabled_interviews")
 class TestInterviewSessions:
     @pytest.fixture(autouse=True)
     def _setup(self, client, monkeypatch):
@@ -3766,6 +3799,7 @@ class TestInterviewSessions:
         assert resp.status_code == 401
 
 
+@pytest.mark.usefixtures("enabled_interviews")
 class TestPlusFeatureAccess:
     def test_free_user_can_create_interview_session(self, client):
         """用于验证free用户cancreate面试会话。"""
@@ -3804,6 +3838,7 @@ class TestPlusFeatureAccess:
         assert resp.json()["detail"] == "active_subscription_required"
 
 
+@pytest.mark.usefixtures("enabled_interviews")
 class TestDigitalHumanBillingAccess:
     class _FakeVolcengineVoiceService:
         def is_configured(self) -> bool:
@@ -4818,7 +4853,7 @@ def test_paypal_payment_late_sale_notification(paypal_payment):
                    total_refunded_amount={"value": "10", "currency": "USD"}) == "plus"
 
 
-def test_interview_quota_covers_retry_and_delete(client):
+def test_interview_quota_covers_retry_and_delete(client, enabled_interviews):
     """开始和重练共享额度，删除历史不恢复次数，升级立即解锁。"""
     email = "quota-interview@example.com"
     _register(client, email)
@@ -5088,3 +5123,100 @@ def test_rights_delivery_failure(client, monkeypatch):
     response = client.post("/api/auth/support", json=data)
     assert response.status_code == 503
     assert "private_error" not in response.text
+
+
+def test_registration_requires_proof(client):
+    """Signing up must prove control of the mailbox before storing any password."""
+    payload = dict(email="proof@example.com", password="password123", policy_version="2026-12-26")
+    assert client.post("/api/auth/register", json=payload).status_code == 422
+    assert client.post("/api/auth/register", json={**payload, "code": "deadbeef1234"}).status_code == 400
+    with _TestingSession() as db:
+        assert not db.query(User).count()
+
+
+def test_archived_interviews_cannot_charge(client):
+    """The archive keeps history but blocks new starts and retries."""
+    _register(client, "archive@example.com")
+    headers = _auth_headers(_login(client, "archive@example.com"))
+    assert client.get("/api/interviews/", headers=headers).status_code == 200
+    for path in ("/api/interviews/", "/api/interviews/1/retry", "/api/digital-human/conversations"):
+        assert client.post(path, headers=headers, json={}).status_code == 410
+    with _TestingSession() as db:
+        assert not db.query(BillingUsage).count()
+
+
+@pytest.fixture
+def enabled_interviews(monkeypatch):
+    """Exercise the legacy implementation only in dedicated interview tests."""
+    from app.infra.config import settings
+    monkeypatch.setattr(settings, "INTERVIEWS_ENABLED", True)
+
+
+def test_signup_challenge_lifecycle(client, monkeypatch):
+    """Real signup transport with a local outbox, expiry, replay and mailbox checks."""
+    from app.entrypoints.http import auth
+    from app.models.user import SignupChallenge
+    outbox = []
+
+    def collect(*, email, subject, text):
+        """Keep only the code in memory."""
+        outbox.append(text.splitlines()[0])
+
+    monkeypatch.setattr(auth.password_reset_mailer, "send_text", collect)
+    email = "challenge@example.com"
+    payload = dict(email=email, password="password123", policy_version="2026-12-26")
+    assert client.post("/api/auth/registration-code", json={"email": email}).status_code == 200
+    payload["code"] = outbox[-1]
+    registration = "/api/auth/register"
+    assert client.post(registration, json={**payload, "email": "other@example.com"}).status_code == 400
+    with _TestingSession() as db:
+        row = db.query(SignupChallenge).one()
+        assert row.digest != payload["code"]
+        row.expires = 1
+        db.commit()
+    assert client.post(registration, json=payload).status_code == 400
+    assert client.post("/api/auth/registration-code", json={"email": email}).status_code == 200
+    payload["code"] = outbox[-1]
+    assert client.post(registration, json=payload).status_code == 200
+    assert client.post(registration, json=payload).json()["detail"] == "invalid_signup_code"
+    with _TestingSession() as db:
+        assert db.query(User).one().email_verified_at
+        assert not db.query(SignupChallenge).count()
+
+
+def test_unverified_password_account_recovers_by_email(client):
+    """Historical accounts need genuine reset proof, and old sessions stop working."""
+    from app.services.auth.password_reset_service import PasswordResetService
+    email = "olduser@example.com"
+    _register(client, email)
+    old = _login(client, email)
+    with _TestingSession() as db:
+        user = db.query(User).one()
+        user.email_verified_at = None
+        db.commit()
+        code = PasswordResetService(db).issue_token(user)
+    login = client.post("/api/auth/login", data={"username": email, "password": "password123"})
+    assert login.status_code == 403
+    with _TestingSession() as db:
+        assert PasswordResetService(db).reset_password(token=code, new_password="newpassword123")
+        assert db.query(User).one().email_verified_at
+    assert client.get("/api/auth/me", headers=_auth_headers(old)).status_code == 401
+    assert _login(client, email, "newpassword123")
+
+
+def test_versioned_resume_progress():
+    """Setting a role and renaming do not establish a confirmed edit."""
+    from app.models.resume import Resume
+    from app.services.resume_progress import fingerprint, progress
+    resume = Resume(content={})
+    assert progress(resume) == "draft"
+    resume.content = {"job_application": {"target_title": "Backend"}}
+    assert progress(resume) == "target"
+    resume.analyzed_digest = fingerprint(resume.content)
+    assert progress(resume) == "analyzed"
+    resume.content["summary"] = "Applied"
+    resume.applied_digest = fingerprint(resume.content)
+    resume.title = "Renamed"
+    assert progress(resume) == "optimized"
+    del resume.content["summary"]
+    assert progress(resume) == "analyzed"

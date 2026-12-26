@@ -1331,7 +1331,15 @@ function CompletedInterviewReview({ session }: { session: InterviewSession }) {
 // ── InterviewPage ──────────────────────────────────────────────────────────
 
 // 用于渲染 InterviewPage 组件。
+import InterviewArchive from '@/components/InterviewArchive'
+
+// Only expose saved sessions while the live interview service is paused.
 export default function InterviewPage() {
+  return process.env.NEXT_PUBLIC_INTERVIEWS_ENABLED === 'true' ? <LiveInterviews /> : <InterviewArchive />
+}
+
+// Existing live session UI, mounted only when explicitly enabled.
+function LiveInterviews() {
   const params = useParams()
   const router = useRouter()
   const searchParams = useSearchParams()

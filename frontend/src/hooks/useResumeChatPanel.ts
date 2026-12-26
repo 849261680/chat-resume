@@ -185,7 +185,7 @@ export function useResumeChatPanel({
   /**
    * 发送一条指定消息，并在发送前确保当前简历草稿已保存。
    */
-  const dispatchMessage = useCallback(async (messageContent: string) => {
+  const dispatchMessage = useCallback(async (messageContent: string, first = false) => {
     const trimmedMessage = messageContent.trim()
     if (!trimmedMessage || isSending || isStreaming) return
     clearUserInputRequest()
@@ -204,7 +204,8 @@ export function useResumeChatPanel({
       timestamp: new Date(),
     }
     appendMessage(userMessage)
-    if (resumeId) {
+    // The server stores onboarding messages atomically with the quota reservation.
+    if (resumeId && !first) {
       void chatHistoryApi.appendMessages(parseInt(resumeId, 10), [
         { role: 'user', content: userMessage.content },
       ])
@@ -213,7 +214,7 @@ export function useResumeChatPanel({
     setIsSending(true)
     setApiError(null)
     try {
-      await sendStreamingMessage(trimmedMessage, messages)
+      await sendStreamingMessage(trimmedMessage, messages, first)
     } catch {
       setApiError(t('chatSendError'))
     } finally {
@@ -235,8 +236,8 @@ export function useResumeChatPanel({
   /**
    * 直接发送一条带指定简历上下文的消息，供选区快速优化使用。
    */
-  const sendMessageWithContext = useCallback(async (context: string, messageContent: string) => {
-    await dispatchMessage(buildMessageContent(messageContent, context))
+  const sendMessageWithContext = useCallback(async (context: string, messageContent: string, first = false) => {
+    await dispatchMessage(buildMessageContent(messageContent, context), first)
   }, [buildMessageContent, dispatchMessage])
 
   /**

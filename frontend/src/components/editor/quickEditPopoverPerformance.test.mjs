@@ -26,6 +26,6 @@ test('quick edit prompt input is isolated in QuickEditPopover', async () => {
   assert.match(popoverSource, /function QuickEditPopover/)
   assert.match(popoverSource, /textareaRef/)
   assert.match(popoverSource, /defaultValue/)
-  assert.doesNotMatch(popoverSource, /useState/)
+  assert.match(popoverSource, /setHasPrompt\(Boolean\(/)
   assert.doesNotMatch(popoverSource, /value=\{/)
 })

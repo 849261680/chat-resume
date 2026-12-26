@@ -13,7 +13,8 @@ import { Link } from '@/i18n/navigation'
 import { useEntitlements } from '@/hooks/useEntitlements'
 import MainNavigation from '@/components/layout/MainNavigation'
 import PaginatedResumePreview from '@/components/preview/PaginatedResumePreview'
-import { useTranslations } from 'next-intl'
+import { downloadResume } from '@/lib/downloadResume'
+import { useLocale, useTranslations } from 'next-intl'
 import {
   ArrowRightIcon,
   ArrowUpTrayIcon,
@@ -28,6 +29,7 @@ import {
 } from '@heroicons/react/24/outline'
 
 interface Resume {
+  progress?: 'optimized' | 'analyzed' | 'target' | 'draft'
   id: number
   title: string
   original_filename?: string
@@ -51,7 +53,7 @@ const LIST_FAINT = '#9ca3af'
 const LIST_BORDER = 'rgba(0,0,0,0.14)'
 const LIST_SOFT_BORDER = 'rgba(0,0,0,0.08)'
 
-type ResumeStatusFilter = 'all' | 'optimized' | 'draft'
+type ResumeStatusFilter = 'all' | 'target' | 'analyzed' | 'optimized' | 'draft'
 type ResumeSortOrder = 'recent' | 'oldest'
 
 // 用于解析后端时间，SQLite 返回的无时区时间按 UTC 处理。
@@ -62,20 +64,6 @@ function parseApiTimestamp(dateString: string) {
   return Number.isNaN(timestamp) ? null : timestamp
 }
 
-// 用于在局部翻译 key 缺失时保留页面可用性。
-function translateResumeCenter(
-  t: ReturnType<typeof useTranslations>,
-  key: string,
-  fallback: string,
-  values?: Record<string, number>
-) {
-  try {
-    return t(key, values)
-  } catch {
-    return fallback
-  }
-}
-
 // 用于等待当前数据。
 function sleep(ms: number) {
   return new Promise(resolve => window.setTimeout(resolve, ms))
@@ -83,9 +71,9 @@ function sleep(ms: number) {
 
 // 用于生成简历列表卡片的状态标签。
 function getResumeCardStatus(resume: Resume, t: ReturnType<typeof useTranslations>) {
-  if (resume.target_company || resume.target_title) {
+  if (resume.progress && resume.progress !== 'draft') {
     return {
-      label: t('cardStatusOptimized'),
+      label: t(resume.progress === 'optimized' ? 'cardStatusOptimized' : resume.progress === 'analyzed' ? 'cardStatusAnalyzed' : 'cardStatusTarget'),
       backgroundColor: LIST_BLUE_BG,
       color: '#1e40af',
     }
@@ -117,38 +105,23 @@ function ResumeCardTitleBlock({ resume, t }: { resume: Resume; t: ReturnType<typ
 
 // 用于格式化列表卡片的修改时间。
 function formatResumeModifiedAt(dateString: string | undefined, t: ReturnType<typeof useTranslations>) {
-  if (!dateString) return translateResumeCenter(t, 'recentlyModified', '刚刚修改')
+  if (!dateString) return t('recentlyModified')
   const modifiedAt = parseApiTimestamp(dateString)
-  if (modifiedAt === null) return translateResumeCenter(t, 'recentlyModified', '刚刚修改')
+  if (modifiedAt === null) return t('recentlyModified')
 
   const elapsedMs = Math.max(0, Date.now() - modifiedAt)
   const elapsedMinutes = Math.floor(elapsedMs / 60000)
-  if (elapsedMinutes < 1) return translateResumeCenter(t, 'recentlyModified', '刚刚修改')
+  if (elapsedMinutes < 1) return t('recentlyModified')
   if (elapsedMinutes < 60) {
-    return translateResumeCenter(
-      t,
-      'modifiedMinutesAgo',
-      `${elapsedMinutes} 分钟前修改`,
-      { count: elapsedMinutes }
-    )
+    return t('modifiedMinutesAgo', { count: elapsedMinutes })
   }
   const elapsedHours = Math.floor(elapsedMinutes / 60)
   if (elapsedHours < 24) {
-    return translateResumeCenter(
-      t,
-      'modifiedHoursAgo',
-      `${elapsedHours} 小时前修改`,
-      { count: elapsedHours }
-    )
+    return t('modifiedHoursAgo', { count: elapsedHours })
   }
-  if (elapsedHours < 48) return translateResumeCenter(t, 'modifiedYesterday', '昨天修改')
+  if (elapsedHours < 48) return t('modifiedYesterday')
   const elapsedDays = Math.floor(elapsedHours / 24)
-  return translateResumeCenter(
-    t,
-    'modifiedDaysAgo',
-    `${elapsedDays} 天前修改`,
-    { count: elapsedDays }
-  )
+  return t('modifiedDaysAgo', { count: elapsedDays })
 }
 
 // 简历卡片预览，优先展示真实简历内容。
@@ -254,16 +227,10 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// 用于读取可回退的翻译文案，避免旧消息包导致页面崩溃。
-function readOptionalTranslation(t: ReturnType<typeof useTranslations>, key: string, fallback: string) {
-  return t.has(key as never) ? t(key as never) : fallback
-}
-
 // 用于判断简历是否符合状态筛选。
 function resumeMatchesStatus(resume: Resume, filter: ResumeStatusFilter) {
   if (filter === 'all') return true
-  const hasTarget = Boolean(resume.target_company || resume.target_title)
-  return filter === 'optimized' ? hasTarget : !hasTarget
+  return filter === (resume.progress ?? 'draft')
 }
 
 // 用于给简历排序提供稳定修改时间。
@@ -304,13 +271,33 @@ export default function ResumesPage() {
   const [openResumeActionsId, setOpenResumeActionsId] = useState<number | null>(null)
   const [duplicatingResumeId, setDuplicatingResumeId] = useState<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const locale = useLocale()
+  const editor = useTranslations('resume.editor')
+  const [exporting, setExporting] = useState(false)
+
+  // Download the saved version and replace the pending toast on failure.
+  async function exportCard(resume: Resume) {
+    if (exporting) return
+    setExporting(true)
+    const id = toast.loading(editor('exporting'))
+    try {
+      const layout = deserializeLayoutConfig(resume.layout_config)
+      await downloadResume(resume.id, layout, locale)
+      toast.success(editor('exportSuccess'), { id })
+    } catch {
+      toast.error(editor('exportError'), { id })
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const t = useTranslations('resume.center')
   const common = useTranslations('common')
-  const duplicateResumeCopy = readOptionalTranslation(t, 'duplicateResumeAction', '新建副本')
-  const duplicatingResumeCopy = readOptionalTranslation(t, 'duplicatingResumeAction', '新建中...')
-  const duplicateResumeStartCopy = readOptionalTranslation(t, 'duplicateResumeStart', '正在新建副本...')
-  const duplicateResumeDoneCopy = readOptionalTranslation(t, 'duplicateResumeDone', '已创建一份相同简历')
-  const duplicateResumeFailedCopy = readOptionalTranslation(t, 'duplicateResumeFailed', '复制简历失败，请重试')
+  const duplicateResumeCopy = t('duplicateResumeAction')
+  const duplicatingResumeCopy = t('duplicatingResumeAction')
+  const duplicateResumeStartCopy = t('duplicateResumeStart')
+  const duplicateResumeDoneCopy = t('duplicateResumeDone')
+  const duplicateResumeFailedCopy = t('duplicateResumeFailed')
   const filteredResumes = getVisibleResumes(resumes, resumeSearchQuery, resumeStatusFilter, resumeSortOrder)
   const allowance = entitlements?.resumes
 
@@ -484,15 +471,6 @@ export default function ResumesPage() {
               </div>
             </div>
 
-            <div>
-              <p className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wider" style={{ color: LIST_FAINT }}>{t('sidebarInterview')}</p>
-              <div className="space-y-1">
-                <Link href="/interviews" className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13.5px] font-medium" style={{ color: LIST_MUTED }}>
-                  <ChatBubbleLeftRightIcon className="h-4 w-4" />
-                  <span>{t('sidebarMockInterview')}</span>
-                </Link>
-              </div>
-            </div>
           </div>
 
           {plan === 'free' && (
@@ -603,10 +581,6 @@ export default function ResumesPage() {
                   <span aria-hidden="true">•</span>
                   <span>{t('usageTipVersions')}</span>
                 </li>
-                <li className="flex gap-3">
-                  <span aria-hidden="true">•</span>
-                  <span>{t('usageTipInterview')}</span>
-                </li>
               </ul>
             </div>
           </motion.div>
@@ -673,6 +647,8 @@ export default function ResumesPage() {
                   style={{ borderColor: LIST_BORDER, color: LIST_MUTED }}
                 >
                   <option value="all">{t('filterAllStatus')}</option>
+                  <option value="target">{t('cardStatusTarget')}</option>
+                  <option value="analyzed">{t('cardStatusAnalyzed')}</option>
                   <option value="optimized">{t('cardStatusOptimized')}</option>
                   <option value="draft">{t('cardStatusDraft')}</option>
                 </select>
@@ -781,21 +757,16 @@ export default function ResumesPage() {
                           {formatResumeModifiedAt(resume.updated_at || resume.created_at, t)}
                         </span>
                       </div>
-                      <div className="mt-auto grid grid-cols-3 gap-1.5 border-t pt-2.5" style={{ borderColor: LIST_SOFT_BORDER }}>
+                      <div className="mt-auto grid grid-cols-2 gap-1.5 border-t pt-2.5" style={{ borderColor: LIST_SOFT_BORDER }}>
                         <button
                           type="button"
+                          disabled={exporting}
+                          onClick={() => void exportCard(resume)}
                           className="h-[30px] rounded-lg border text-xs transition-colors"
                           style={{ borderColor: LIST_BORDER, color: LIST_MUTED }}
                         >
                           {t('exportAction')}
                         </button>
-                        <Link
-                          href={`/resume/${resume.id}/interview`}
-                          className="inline-flex h-[30px] items-center justify-center rounded-lg border text-xs transition-colors"
-                          style={{ borderColor: LIST_BORDER, color: LIST_MUTED }}
-                        >
-                          {t('editAction')}
-                        </Link>
                         <Link
                           href={`/resume/${resume.id}/edit`}
                           className="inline-flex h-[30px] items-center justify-center rounded-lg text-xs font-medium text-white transition-colors"

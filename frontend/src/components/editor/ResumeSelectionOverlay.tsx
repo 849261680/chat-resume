@@ -53,6 +53,10 @@ interface ResumeSelectionOverlayProps {
   agentPanelRef: RefObject<HTMLDivElement>
   messagesContainerRef: RefObject<HTMLDivElement>
   pasteLabel: string
+  quickOptimizeLabel: string
+  quickEditCloseLabel: string
+  quickEditPlaceholder: string
+  quickEditSubmitLabel: string
   isSending: boolean
   isStreaming: boolean
   appendToInputMessage: (text: string) => void
@@ -171,6 +175,10 @@ const ResumeSelectionOverlay = forwardRef<ResumeSelectionOverlayHandle, ResumeSe
   agentPanelRef,
   messagesContainerRef,
   pasteLabel,
+  quickOptimizeLabel,
+  quickEditCloseLabel,
+  quickEditPlaceholder,
+  quickEditSubmitLabel,
   isSending,
   isStreaming,
   appendToInputMessage,
@@ -314,7 +322,7 @@ const ResumeSelectionOverlay = forwardRef<ResumeSelectionOverlayHandle, ResumeSe
             className="inline-flex items-center px-1 py-0.5 transition-colors"
             onClick={quickEditSelection}
           >
-            <span>快速优化</span>
+            <span>{quickOptimizeLabel}</span>
           </button>
         </div>,
         previewPanel
@@ -340,6 +348,9 @@ const ResumeSelectionOverlay = forwardRef<ResumeSelectionOverlayHandle, ResumeSe
             selectedText={selectionAction.text}
             top={selectionAction.quickEditTop}
             left={selectionAction.quickEditLeft}
+            closeLabel={quickEditCloseLabel}
+            placeholder={quickEditPlaceholder}
+            submitLabel={quickEditSubmitLabel}
             disabled={isSending || isStreaming}
             onClose={clearSelectionAction}
             onSubmit={(selectedText, prompt) => void submitQuickEditSelection(selectedText, prompt)}

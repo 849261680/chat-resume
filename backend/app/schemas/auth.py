@@ -31,6 +31,7 @@ class DeleteAccount(BaseModel):
 class UserCreate(BaseModel):
     """用于校验用户注册时提交的基础字段。"""
 
+    code: str = Field(min_length=12, max_length=12)
     policy_version: PolicyVersion
     email: EmailStr
     password: str = Field(min_length=6)

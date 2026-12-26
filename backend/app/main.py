@@ -132,6 +132,7 @@ _PROTECTED_API_PREFIXES = (
 )
 _AUTH_EXEMPT_PATHS = {
     f"{settings.API_STR}/resumes/download",
+    f"{settings.API_STR}/billing/paypal/plan",
     f"{settings.API_STR}/billing/paypal/webhook",
 }
 _SLOW_REQUEST_LOG_MS = 1000.0
@@ -275,6 +276,10 @@ async def authenticate_protected_api_requests(request: Request, call_next):
             content={"detail": exc.detail},
             headers=exc.headers,
         )
+
+    archive = (f"{settings.API_STR}/interviews", f"{settings.API_STR}/digital-human")
+    if not settings.INTERVIEWS_ENABLED and request.method == "POST" and path.startswith(archive):
+        return JSONResponse(status_code=410, content={"detail": "interviews_paused"})
 
     with usage_scope(usage_engine, current_user["id"], request_feature(path)):
         return await call_next(request)

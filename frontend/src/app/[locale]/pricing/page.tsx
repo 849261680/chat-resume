@@ -4,16 +4,13 @@
 import { RightsLinks } from '@/components/rights/RightsPage'
 import { Link } from '@/i18n/navigation'
 import { useRouter } from '@/i18n/navigation'
-import { useEffect, useState } from 'react'
-import toast from 'react-hot-toast'
 import {
   ArrowRightIcon,
   CheckIcon,
 } from '@heroicons/react/24/outline'
 import Logo from '@/components/ui/Logo'
 import { useAuth } from '@/lib/auth'
-import { useEntitlements, usePlanCards } from '@/hooks/useEntitlements'
-import { billingApi, type PayPalPlan } from '@/lib/api'
+import { useEntitlements, usePlanCards, usePrice } from '@/hooks/useEntitlements'
 import LocaleSwitcher from '@/components/i18n/LocaleSwitcher'
 import { useTranslations } from 'next-intl'
 
@@ -21,36 +18,15 @@ import { useTranslations } from 'next-intl'
 export default function PricingPage() {
   const router = useRouter()
   const { user, isLoading: authLoading } = useAuth()
-  const [isBillingLoading, setIsBillingLoading] = useState(false)
   const { plan: currentPlan, failed, retry } = useEntitlements()
-  const [paypalPlan, setPayPalPlan] = useState<PayPalPlan | null>(null)
+  const { paypalPlan, priceFailed, reloadPrice } = usePrice()
   const t = useTranslations('dashboard')
   const common = useTranslations('common')
   const renderedPlans = usePlanCards(paypalPlan)
 
-  useEffect(() => {
-    if (!user || authLoading) return
-    billingApi.getPayPalPlan()
-      .then(setPayPalPlan)
-      .catch(() => setPayPalPlan(null))
-  }, [user, authLoading])
-
-  // 用于处理chooseplus。
-  const handleChoosePlus = async () => {
-    if (!user) {
-      router.push('/login?next=/pricing')
-      return
-    }
-
-    setIsBillingLoading(true)
-    try {
-      const checkout = await billingApi.createPayPalSubscription()
-      window.location.href = checkout.approval_url
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : common('errors.network'))
-    } finally {
-      setIsBillingLoading(false)
-    }
+  // Confirmation is always shown before leaving for PayPal.
+  const handleChoosePlus = () => {
+    if (paypalPlan) router.push(user ? '/settings?upgrade=1&checkout=plus' : '/login?next=/pricing')
   }
 
   return (
@@ -98,7 +74,7 @@ export default function PricingPage() {
               const buttonLabel = isCurrent
                 ? common('status.currentPlan')
                 : isPayable
-                  ? (isBillingLoading ? common('actions.loading') : 'Plus')
+                  ? 'Plus'
                   : user
                       ? common('status.free')
                       : common('nav.register')
@@ -147,9 +123,11 @@ export default function PricingPage() {
                     )}
                   </div>
 
+                  {isPayable && paypalPlan && <p className="mt-3 text-sm">{t('renewal')}</p>}
+                  {isPayable && priceFailed && <button onClick={reloadPrice} className="mt-3 text-blue-700 underline">{t('priceRetry')}</button>}
                   <button
                     type="button"
-                    disabled={Boolean(isCurrent || (isPayable && (authLoading || (user && !currentPlan))) || isBillingLoading)}
+                    disabled={Boolean(isCurrent || (isPayable && (!paypalPlan || authLoading || (user && !currentPlan))))}
                     onClick={isPayable ? handleChoosePlus : () => router.push(user ? '/resumes' : '/register')}
                     className="mt-8 flex w-full items-center justify-center gap-2 px-5 py-3 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed disabled:opacity-70"
                     style={{

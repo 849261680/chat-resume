@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import re
 
 from app.infra.config import settings
 
@@ -133,7 +134,14 @@ class PayPalBillingService:
             raise PayPalBillingError("paypal_plan_fetch_failed") from exc
 
         payload = response.json()
+        if payload.get("id") != self.config.plan_id or payload.get("status") != "ACTIVE":
+            raise PayPalBillingError("paypal_plan_unavailable")
         fixed_price = self._regular_fixed_price(payload)
+        price = self._required_nested_string(fixed_price, "value")
+        if not re.fullmatch(r"[0-9]{1,9}(?:[.][0-9]{1,2})?", price) or float(price) <= 0:
+            raise PayPalBillingError("paypal_plan_price_invalid")
+        if fixed_price.get("currency_code") != "USD":
+            raise PayPalBillingError("paypal_plan_currency_invalid")
         return {
             "id": self._required_string(payload, "id"),
             "name": str(payload.get("name") or ""),
@@ -249,13 +257,16 @@ class PayPalBillingService:
     def _regular_fixed_price(self, payload: dict[str, object]) -> dict[str, object]:
         """用于处理常规固定价格。"""
         billing_cycles = payload.get("billing_cycles")
-        if not isinstance(billing_cycles, list):
+        if not isinstance(billing_cycles, list) or len(billing_cycles) != 1:
             raise PayPalBillingError("paypal_plan_price_missing")
         for billing_cycle in billing_cycles:
             if not isinstance(billing_cycle, dict):
                 continue
             if billing_cycle.get("tenure_type") != "REGULAR":
                 continue
+            frequency = billing_cycle.get("frequency") or {}
+            if frequency.get("interval_unit") != "MONTH" or frequency.get("interval_count") != 1:
+                raise PayPalBillingError("paypal_plan_interval_invalid")
             pricing_scheme = billing_cycle.get("pricing_scheme")
             if not isinstance(pricing_scheme, dict):
                 continue

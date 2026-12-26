@@ -106,6 +106,7 @@ test('上传 PDF 后开源贡献与普通项目在编辑、保存及导出后仍
     const english = inspect('pdf', path).replace(/\s/g, '').toLowerCase()
     expect(english).toContain('taylorexample')
     expect(english).toContain('opensource')
+    expect(english).not.toContain('summary')
     expect(english).not.toMatch(/[一-龥]/)
   }
 
@@ -131,6 +132,7 @@ test('English onboarding consumes one analysis across two reloads', async ({ pag
   await page.getByRole('button', { name: 'Start analysis' }).click()
   const response = await analysis
   expect(response.request().postDataJSON().message).toMatch(/^Analyze/)
+  expect(response.request().postDataJSON().message).toContain('Reply in English')
   await response.finished()
   expect(page.url()).not.toContain('firstRun')
   await expect.poll(() => JSON.parse(inspect('usage', id)).length).toBe(2)

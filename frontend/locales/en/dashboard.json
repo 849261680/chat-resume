@@ -75,6 +75,7 @@
     "passwordSaveFallback": "Password update failed",
     "passwordSaveSuccess": "Password updated",
     "passwordSaveError": "Failed to update password",
+    "accountChanged": "Your account changed. Changes to the previous profile were not saved.",
     "nameRequired": "Name cannot be empty",
     "saveFallback": "Save failed",
     "saveSuccess": "Settings saved",

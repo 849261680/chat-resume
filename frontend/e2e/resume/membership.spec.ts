@@ -1,6 +1,6 @@
 // 在隔离服务中验证真实 Free 账户，再模拟账单异常和 Plus 返回值。
 import { test, expect } from '@playwright/test'
-import { registerUser, uniqueEmail } from '../helpers'
+import { apiBase, DEFAULT_PASSWORD, registerUser, uniqueEmail } from '../helpers'
 
 test.skip(!process.env.RESUME_E2E_DIR, '通过 npm run e2e:resume 启动隔离服务')
 
@@ -128,4 +128,56 @@ test('Visitors can retry a failed quote and preserve Plus intent through registr
   await page.reload()
   await expect(page.getByRole('button', { name: 'Pay with PayPal' })).toBeDisabled()
   expect(orders).toBe(0)
+})
+
+// 真实共享 Cookie 切换账号时，旧标签的资料和密码草稿必须一起失效。
+test('同账号刷新保留草稿，另一标签切换账号后清空旧资料', async ({ page, context }) => {
+  test.setTimeout(60000)
+  const first = uniqueEmail('first')
+  const second = uniqueEmail('second')
+  await registerUser(page, first)
+  await page.waitForURL('**/zh/dashboard')
+  await page.goto('/en/settings')
+  const email = page.locator('input[type="email"]')
+  const name = page.getByPlaceholder('Enter your name')
+  const password = page.getByPlaceholder('Enter your password', { exact: true })
+  await expect(email).toHaveValue(first)
+  await name.fill('Draft A')
+  await password.fill('unsaved')
+  const refreshed = page.waitForResponse(r => r.url().endsWith('/auth/me') && r.ok())
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await refreshed
+  await expect(name).toHaveValue('Draft A')
+
+  const other = await context.newPage()
+  await registerUser(other, second)
+  await other.waitForURL('**/zh/dashboard')
+  await expect(email).toHaveValue(second)
+  await expect(name).toHaveValue('')
+  await expect(password).toHaveValue('')
+  await page.bringToFront()
+  await name.fill('Account B')
+  const saved = page.waitForResponse(r => r.url().endsWith('/auth/me') && r.request().method() === 'PUT')
+  const synced = page.waitForResponse(r => r.url().endsWith('/auth/me') && r.request().method() === 'GET')
+  const save = page.getByRole('button', { name: 'Save', exact: true })
+  await save.click()
+  expect((await saved).ok()).toBe(true)
+  expect((await synced).ok()).toBe(true)
+  const me = await page.request.get(apiBase + '/api/auth/me')
+  expect(await me.json()).toMatchObject({ email: second, full_name: 'Account B' })
+
+  // 只切换会话 Cookie，模拟旧表单尚未收到任何跨标签通知。
+  await name.fill('Draft B')
+  const login = await page.request.post(apiBase + '/api/auth/login', {
+    form: { username: first, password: DEFAULT_PASSWORD },
+  })
+  expect(login.ok()).toBe(true)
+  const rejected = page.waitForResponse(r => r.url().endsWith('/auth/me') && r.status() === 409)
+  // 上次保存的提示可能遮住按钮，用键盘触发同一保存动作。
+  await save.press('Enter')
+  await rejected
+  await expect(email).toHaveValue(first)
+  await expect(name).toHaveValue('')
+  const unchanged = await page.request.get(apiBase + '/api/auth/me')
+  expect(await unchanged.json()).toMatchObject({ email: first, full_name: null })
 })

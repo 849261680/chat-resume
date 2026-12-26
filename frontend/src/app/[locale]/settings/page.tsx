@@ -4,7 +4,7 @@
 import DeleteAccount from '@/components/rights/DeleteAccount'
 import { RightsLinks } from '@/components/rights/RightsPage'
 import { useState, useEffect } from 'react'
-import { useAuth } from '@/lib/auth'
+import { useAuth, type User } from '@/lib/auth'
 import { Link, useRouter } from '@/i18n/navigation'
 import {
   ArrowLeftIcon,
@@ -27,7 +27,24 @@ function formatCheckoutAmount(plan: PayPalPlan | null): string {
 
 // 设置页，Coinbase 风格
 export default function SettingsPage() {
-  const { user, isLoading: authLoading, updateUser } = useAuth()
+  const { user, isLoading } = useAuth()
+  if (isLoading || !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: '#ffffff' }}>
+        <div
+          className="w-10 h-10 rounded-full border-2 border-transparent animate-spin"
+          style={{ borderTopColor: '#0052ff', borderRightColor: '#0052ff' }}
+        />
+      </div>
+    )
+  }
+
+  return <AccountSettings key={user.id} user={user} />
+}
+
+// 按账号隔离姓名、密码和结账状态，同一账号刷新会话时保留草稿。
+function AccountSettings({ user }: { user: User }) {
+  const { refreshUser } = useAuth()
   const router = useRouter()
   const [isLoading, setIsLoading] = useState(false)
   const [isPasswordSaving, setIsPasswordSaving] = useState(false)
@@ -37,8 +54,7 @@ export default function SettingsPage() {
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
   const [openedFromUpgradeLink, setOpenedFromUpgradeLink] = useState(false)
-  const [userLoaded, setUserLoaded] = useState(false)
-  const [userSettings, setUserSettings] = useState({ fullName: '', email: '' })
+  const [fullName, setFullName] = useState(user.full_name || '')
   const [passwordSettings, setPasswordSettings] = useState({
     currentPassword: '',
     newPassword: '',
@@ -48,14 +64,6 @@ export default function SettingsPage() {
   const common = useTranslations('common')
   const auth = useTranslations('auth')
   const renderedPlans = usePlanCards(paypalPlan)
-
-  useEffect(() => {
-    if (user && !authLoading && !userLoaded) {
-      setUserSettings({ fullName: user.full_name || '', email: user.email || '' })
-      setUserLoaded(true)
-    }
-  }, [user, authLoading, userLoaded])
-
 
   useEffect(() => {
     if (subscriptionStatus === 'REFUNDED' || subscriptionStatus === 'APPROVAL_PENDING') return
@@ -93,7 +101,7 @@ export default function SettingsPage() {
 
   // 用于处理保存settings。
   const handleSaveSettings = async () => {
-    if (!userSettings.fullName.trim()) {
+    if (!fullName.trim()) {
       toast.error(t('settings.nameRequired'))
       return
     }
@@ -102,14 +110,16 @@ export default function SettingsPage() {
       const response = await apiFetch('/api/auth/me', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ full_name: userSettings.fullName.trim() })
+        body: JSON.stringify({ expected_user_id: user.id, full_name: fullName.trim() })
       })
-      const updatedUser = await handleApiResponse<{ full_name?: string; email?: string }>(
-        response,
-        t('settings.saveFallback')
-      )
-      setUserSettings({ fullName: updatedUser.full_name || '', email: updatedUser.email || '' })
-      updateUser(updatedUser)
+      if (response.status === 409) {
+        toast.error(t('settings.accountChanged'))
+        await refreshUser()
+        return
+      }
+      const updated = await handleApiResponse<User>(response, t('settings.saveFallback'))
+      setFullName(updated.full_name || '')
+      await refreshUser()
       toast.success(t('settings.saveSuccess'))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('settings.saveError'))
@@ -164,19 +174,8 @@ export default function SettingsPage() {
     }
   }
 
-  if (authLoading || (!user && !authLoading)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: '#ffffff' }}>
-        <div
-          className="w-10 h-10 rounded-full border-2 border-transparent animate-spin"
-          style={{ borderTopColor: '#0052ff', borderRightColor: '#0052ff' }}
-        />
-      </div>
-    )
-  }
-
   const checkoutAmount = formatCheckoutAmount(paypalPlan)
-  const canChangePassword = user?.has_password !== false
+  const canChangePassword = user.has_password !== false
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: '#ffffff' }}>
@@ -259,8 +258,8 @@ export default function SettingsPage() {
               <label className="label">{auth('fields.name')}</label>
               <input
                 type="text"
-                value={userSettings.fullName}
-                onChange={(e) => setUserSettings(prev => ({ ...prev, fullName: e.target.value }))}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
                 className="input"
                 placeholder={auth('placeholders.name')}
               />
@@ -269,7 +268,7 @@ export default function SettingsPage() {
               <label className="label">{auth('fields.email')}</label>
               <input
                 type="email"
-                value={userSettings.email}
+                value={user.email}
                 readOnly
                 className="input"
                 style={{ backgroundColor: '#eef0f3', cursor: 'not-allowed', color: '#5b616e' }}
@@ -528,7 +527,7 @@ export default function SettingsPage() {
                     </h3>
                     <div className="mt-5 rounded-2xl border px-5 py-4" style={{ borderColor: 'rgba(91,97,110,0.2)', backgroundColor: '#ffffff' }}>
                       <p className="text-sm font-semibold" style={{ color: '#5b616e' }}>{auth('fields.email')}</p>
-                      <p className="mt-1 truncate text-base" style={{ color: '#0a0b0d' }}>{user?.email || userSettings.email}</p>
+                      <p className="mt-1 truncate text-base" style={{ color: '#0a0b0d' }}>{user.email}</p>
                     </div>
                   </section>
 

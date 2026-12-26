@@ -49,7 +49,8 @@ export default function ResumePrintClient({
     payload?.template || layoutConfig.templateStyle,
   )
   const moduleOrder = buildModuleConfig(
-    layoutConfig.moduleOrder,
+    // Keep the editor toggle intact while omitting empty headings from the PDF.
+    layoutConfig.moduleOrder.filter(section => section !== 'summary' || content?.summary?.text?.trim()),
     layoutConfig.visibleModules,
   )
 

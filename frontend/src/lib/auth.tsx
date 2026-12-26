@@ -7,7 +7,7 @@ import zhAuth from '../../locales/zh/auth.json'
 import enAuth from '../../locales/en/auth.json'
 
 // 用户接口定义
-interface User {
+export interface User {
   id: number
   email: string
   full_name?: string
@@ -39,7 +39,6 @@ interface AuthContextType {
   login: (email: string, password: string) => Promise<boolean>
   register: (email: string, password: string, version: string, code: string) => Promise<boolean>
   logout: () => void
-  updateUser: (userData: Partial<User>) => void
   refreshUser: () => Promise<void>
 }
 
@@ -219,15 +218,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  // 更新用户信息
-  const updateUser = (userData: Partial<User>) => {
-    if (user) {
-      const nextUser = { ...user, ...userData }
-      setUser(nextUser)
-      writeStoredUser(nextUser)
-    }
-  }
-
   // 刷新用户信息
   const refreshUser = async () => {
     try {
@@ -282,6 +272,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     checkAuth()
   }, [])
 
+  // 独立监听跨标签登录和退出，避免退出后错过下一次登录。
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== USER_STORAGE_KEY || readStoredUser()?.id === user?.id) return
+      setUser(null)
+      if (event.newValue) void refreshUser()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [user?.id])
+
   // 活跃标签页提前轮换短期凭据，休眠后重新确认登录状态。
   useEffect(() => {
     if (!user) return
@@ -307,7 +308,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     register,
     logout,
-    updateUser,
     refreshUser,
   }
 

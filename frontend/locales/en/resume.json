@@ -132,7 +132,7 @@
     "firstRunSkip": "Skip for now",
     "firstRunDoneTitle": "First role optimization complete",
     "firstRunDoneDescription": "Continue chatting with the agent or export your resume.",
-    "firstRunAnalyzePrompt": "Analyze how well my resume matches the target role. List the 3 biggest role-fit gaps, then choose the most important gap and generate one concrete change for my confirmation.",
+    "firstRunAnalyzePrompt": "Analyze how well my resume matches the target role. List the 3 biggest role-fit gaps, then choose the most important gap and generate one concrete change for my confirmation. Reply in English, including any questions, explanations and proposed resume edits. Use only facts I supplied.",
     "acceptChange": "Accept change",
     "retryWithFeedback": "Retry with feedback",
     "rewriteFeedbackFallback": "Please rewrite this edit.",

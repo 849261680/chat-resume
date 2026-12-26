@@ -39,8 +39,9 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    """用于限制当前仅允许更新的用户资料字段。"""
+    """校验表单归属，只有姓名可被修改。"""
 
+    expected_user_id: int = Field(strict=True, gt=0)
     full_name: Optional[str] = None
 
 

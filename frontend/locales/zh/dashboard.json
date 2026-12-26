@@ -75,6 +75,7 @@
     "passwordSaveFallback": "修改密码失败",
     "passwordSaveSuccess": "密码已更新",
     "passwordSaveError": "修改密码失败",
+    "accountChanged": "登录账号已切换，未保存原账号的修改。",
     "nameRequired": "姓名不能为空",
     "saveFallback": "保存失败",
     "saveSuccess": "设置已保存",

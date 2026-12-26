@@ -323,7 +323,15 @@ npm run e2e:resume
 - PDF 样本检查提取文字、开源贡献与普通项目分离、修改姓名后的数据库内容、重新进入编辑页的可见预览和下载 PDF 的文字。
 - 中文 TXT 样本检查无开源经历时不会凭空增加该模块。
 - 仅模拟模型 HTTP 响应，无需 API 密钥。测试不衡量真实模型的识别准确率或页面排版。
-- CI 在面向 main 的 PR 和 main 推送时运行。失败时查看 `frontend/test-results/` 或 CI 的 `browser-failure` 附件。单独运行 `npm run e2e` 会跳过需要隔离服务的这组用例。
+- CI 在面向 main 的 PR、main 和 ci/** 分支推送时运行。失败时查看 `frontend/test-results/` 或 CI 的 `browser-failure` 附件。单独运行 `npm run e2e` 会跳过需要隔离服务的这组用例。
+
+## 发布流程
+
+1. 从最新的 `main` 创建工作分支，推送后向 `main` 提交 PR。管理员也需要通过 PR 合并。个人维护无需第二人审批。
+2. 等待 `Backend tests & type check` 与 `Frontend type check & build`。分支落后时先同步 `main`，再重新检查。修改这两个任务名时需同步更新 GitHub 分支保护规则。
+3. 对准备发布的 PR 选择 **Enable auto-merge**，或执行 `gh pr merge --auto --squash <PR编号>`。不要为尚在讨论的 PR 开启自动合并。
+4. 合并后 Vercel 与 Railway 自动部署。查看 [Production check](https://github.com/849261680/chat-resume/actions/workflows/production-check.yml) 确认同一提交的两项部署状态、API 健康、登录页及匿名简历访问限制。部署状态名称变更后需同步更新工作流。
+5. 验收失败时先查失败步骤和平台日志。修复后可对最新 main 手动重跑验收。需要回退代码时通过 Revert PR 走同一流程，涉及数据库迁移时先确认旧代码兼容性。验收不会自动回滚。
 
 ## 设计
 

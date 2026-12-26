@@ -913,16 +913,27 @@ class TestAuth:
         assert resp.json()["detail"] == "Could not validate credentials"
 
     def test_update_me_changes_full_name(self, client):
-        """用于验证updatemechangesfullname。"""
-        _register(client, "update_me@example.com", full_name="旧名字")
+        """资料所属账号与登录身份相同时允许修改姓名。"""
+        owner = _register(client, "update_me@example.com", full_name="旧名字").json()
         token = _login(client, "update_me@example.com")
         resp = client.put(
             "/api/auth/me",
-            json={"full_name": "新名字"},
+            json={"full_name": "新名字", "expected_user_id": owner["id"]},
             headers=_auth_headers(token),
         )
         assert resp.status_code == 200
         assert resp.json()["full_name"] == "新名字"
+
+    def test_update_me_rejects_stale_or_missing_owner(self, client):
+        """标签页尚未同步登录身份时，拒绝旧草稿并保留当前姓名。"""
+        first = _register(client, "first@example.com").json()
+        _register(client, "second@example.com", full_name="当前姓名")
+        _login(client, "second@example.com")
+        draft = {"full_name": "旧草稿"}
+        stale = client.put("/api/auth/me", json={**draft, "expected_user_id": first["id"]})
+        assert stale.status_code == 409
+        assert client.put("/api/auth/me", json=draft).status_code == 422
+        assert client.get("/api/auth/me").json()["full_name"] == "当前姓名"
 
     def test_refresh_rotates_refresh_session_and_rejects_reuse(self, client):
         """用于验证refreshrotatesrefresh会话andrejectsreuse。"""

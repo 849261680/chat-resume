@@ -666,7 +666,7 @@ test.describe('简历模板样式', () => {
     expect(tightHeight).toBeLessThan(looseHeight)
   })
 
-  test('板块显隐只由 visibleModules 开关控制，空内容显示标题', async ({ page }) => {
+  test('打印时尊重简介开关并跳过空内容', async ({ page }) => {
     const moduleOrder = ['personal', 'summary', 'education', 'work', 'projects', 'open_source', 'skills']
     const buildPayload = (visibleModules: string[], summaryText: string) => encodePrintPayload({
       template: 'classic',
@@ -700,8 +700,9 @@ test.describe('简历模板样式', () => {
     await expect(visiblePage()).toBeVisible()
     await expect(visiblePage().getByText('个人简介', { exact: true })).toHaveCount(0)
 
-    // 开关开 + 空内容 → 只显示板块标题
-    await page.goto(`/resume/print?data=${buildPayload(moduleOrder, '')}`)
-    await expect(summaryHeading()).toBeVisible()
+    // 打印时跳过没有正文的标题
+    await page.goto(`/resume/print?data=${buildPayload(moduleOrder, '  ')}`)
+    await expect(visiblePage()).toBeVisible()
+    await expect(summaryHeading()).toHaveCount(0)
   })
 })

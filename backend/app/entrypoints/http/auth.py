@@ -467,7 +467,9 @@ async def update_current_user(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """用于更新当前登录用户的可编辑资料。"""
+    """只允许当前登录账号保存自己的资料草稿。"""
+    if user_update.expected_user_id != current_user["id"]:
+        raise HTTPException(status_code=409, detail="Account changed. Reload settings.")
     user_service = UserService(db)
 
     # 更新用户信息

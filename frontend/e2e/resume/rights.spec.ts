@@ -4,6 +4,21 @@ import { DEFAULT_PASSWORD, registerUser, uniqueEmail } from '../helpers'
 
 test.skip(!process.env.RESUME_E2E_DIR, 'Requires the isolated API')
 
+// Verify the public mailbox and keep the support form available in both languages.
+test('support email is visible on the landing page and support page', async ({ page }) => {
+  const address = 'support@chatresume.tech'
+  for (const locale of ['zh', 'en']) {
+    await page.goto('/' + locale)
+    const link = page.getByRole('link', { name: address, exact: true })
+    await expect(page.locator('footer').getByText(address, { exact: true })).toBeVisible()
+    await expect(link).toHaveAttribute('href', 'mailto:' + address)
+    await page.goto('/' + locale + '/support')
+    await expect(link).toBeVisible()
+    await expect(link).toHaveAttribute('href', 'mailto:' + address)
+    await expect(page.locator('textarea')).toBeVisible()
+  }
+})
+
 test('public policies, explicit consent and deletion', async ({ page }) => {
   for (const locale of ['zh', 'en']) {
     for (const path of ['terms', 'privacy', 'refund', 'support']) {

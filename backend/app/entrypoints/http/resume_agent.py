@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.entrypoints.http.deps import get_current_user
 from app.infra.config import settings
+from app.infra.rate_limit import limit
 from app.infra.database import get_db
 from app.infra.request_context import log_context
 from app.runtime.permissions import confirmation_manager
@@ -199,6 +200,7 @@ async def chat_with_resume_stream(
             },
         )
 
+    limit(db, "agent", current_user["id"], 20, 60)
     usage_id = reserve_agent_message(db, current_user["id"], chat_request.resume_id)
 
     async def generate_stream():

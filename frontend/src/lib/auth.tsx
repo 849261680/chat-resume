@@ -217,11 +217,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       localStorage.removeItem(USER_STORAGE_KEY)
       setUser(null)
-      AuthAPI.logout().catch((logoutError) => {
-        if (!isExpectedAuthError(logoutError)) {
-          console.error('Logout after refresh failure error:', logoutError)
-        }
-      })
       return false
     }
   }
@@ -288,6 +283,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     checkAuth()
   }, [])
+
+  // 活跃标签页提前轮换短期凭据，休眠后重新确认登录状态。
+  useEffect(() => {
+    if (!user) return
+    const renew = () => {
+      if (document.visibilityState !== 'visible') return
+      AuthAPI.refresh().catch(() => AuthAPI.getCurrentUser().catch(() => undefined))
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshUser()
+    }
+    const timer = setInterval(renew, 20 * 60 * 1000)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [user?.id])
 
   const value: AuthContextType = {
     user,

@@ -17,8 +17,10 @@ from sqlalchemy.orm import Session
 
 from app.entrypoints.http.deps import get_current_user
 from app.infra.config import settings
+from app.infra.rate_limit import limit
 from app.infra.database import get_db
 from app.infra.security import create_access_token
+from app.models.refresh_session import RefreshSession
 from app.models.user import User
 from app.schemas.auth import (
     AuthSessionResponse,
@@ -118,26 +120,14 @@ def _issue_auth_session(
     *,
     user: User,
     db: Session,
-    previous_session_token: str | None = None,
+    previous: RefreshSession | None = None,
 ) -> AuthSessionResponse:
     """用于签发访问令牌并轮换服务端刷新会话。"""
-    access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    session, refresh_token = RefreshSessionService(db).create_session(user.id, previous)
     access_token = create_access_token(
-        subject=user.id, expires_delta=access_token_expires
+        subject=user.id, session_id=session.id,
+        expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
     )
-
-    refresh_session_service = RefreshSessionService(db)
-    session, refresh_token = refresh_session_service.create_session(user.id)
-    if previous_session_token:
-        previous_session = refresh_session_service.get_session_by_token(
-            previous_session_token
-        )
-        if previous_session and previous_session.id != session.id:
-            refresh_session_service.revoke_session(
-                previous_session,
-                replaced_by_session_id=session.id,
-            )
-
     _set_auth_cookies(
         response,
         access_token=access_token,
@@ -180,9 +170,9 @@ def _build_password_reset_link(token: str) -> str:
 @router.post("/register", response_model=UserResponse)
 async def register(user_create: UserCreate, db: Session = Depends(get_db)):
     """用于创建新用户账号并阻止重复邮箱注册。"""
-    logger.info(f"Register endpoint called with email: {user_create.email}")
     user_service = UserService(db)
 
+    limit(db, "register", user_create.email, 5, 900, 40)
     # 检查用户是否已存在
     existing_user = user_service.get_by_email(user_create.email)
     if existing_user:
@@ -204,6 +194,7 @@ async def login(
     """用于校验邮箱密码并签发访问令牌。"""
     user_service = UserService(db)
 
+    limit(db, "login", form_data.username, 10, 300, 200)
     # 验证用户
     user = user_service.authenticate(form_data.username, form_data.password)
     if not user:
@@ -216,13 +207,22 @@ async def login(
     return _issue_auth_session(response, user=user, db=db)
 
 
+@router.get("/password-reset-status")
+def password_reset_status() -> dict[str, bool]:
+    """向登录页提供功能开关，不返回发信配置。"""
+    return {"available": password_reset_mailer.available}
+
+
 @router.post("/forgot-password", response_model=AuthMessageResponse)
 async def forgot_password(
     payload: ForgotPasswordRequest,
     db: Session = Depends(get_db),
 ):
     """用于给邮箱密码用户发送密码重置链接。"""
+    if not password_reset_mailer.available:
+        raise HTTPException(status_code=503, detail="password_reset_unavailable")
     user_service = UserService(db)
+    limit(db, "forgot", payload.email, 3, 900, 30)
     user = user_service.get_by_email(payload.email)
     if user and user.is_active and user.hashed_password:
         token = PasswordResetService(db).issue_token(user)
@@ -241,6 +241,9 @@ async def reset_password(
     db: Session = Depends(get_db),
 ):
     """用于通过一次性token设置新密码。"""
+    if not password_reset_mailer.available:
+        raise HTTPException(status_code=503, detail="password_reset_unavailable")
+    limit(db, "reset", payload.token, 5, 300, 60)
     changed = PasswordResetService(db).reset_password(
         token=payload.token,
         new_password=payload.password,
@@ -256,10 +259,12 @@ async def reset_password(
 @router.post("/change-password", response_model=AuthMessageResponse)
 async def change_password(
     payload: ChangePasswordRequest,
+    response: Response,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """用于已登录邮箱密码用户修改自己的密码。"""
+    limit(db, "change", current_user["id"], 5, 300)
     changed = PasswordResetService(db).change_password(
         user_id=current_user["id"],
         current_password=payload.current_password,
@@ -270,6 +275,8 @@ async def change_password(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect or password login is not enabled.",
         )
+    user = db.query(User).filter_by(id=current_user["id"]).one()
+    _issue_auth_session(response, user=user, db=db)
     return AuthMessageResponse(message="Password has been changed.")
 
 
@@ -361,12 +368,11 @@ async def refresh_token(
             detail="Invalid refresh token",
         )
 
-    refresh_session_service.touch_session(refresh_session)
     return _issue_auth_session(
         response,
         user=user,
         db=db,
-        previous_session_token=refresh_token_value,
+        previous=refresh_session,
     )
 
 
@@ -410,11 +416,6 @@ async def update_current_user(
     db: Session = Depends(get_db),
 ):
     """用于更新当前登录用户的可编辑资料。"""
-    logger.info(
-        "更新用户信息请求 - 用户ID: %s, 更新数据: %s",
-        current_user["id"],
-        user_update.model_dump(),
-    )
     user_service = UserService(db)
 
     # 更新用户信息
@@ -424,11 +425,5 @@ async def update_current_user(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
         )
-
-    logger.info(
-        "用户信息更新成功 - 用户ID: %s, 新姓名: %s",
-        updated_user.id,
-        updated_user.full_name,
-    )
 
     return UserResponse.model_validate(updated_user)

@@ -13,6 +13,7 @@ from app.infra.security import (
     hash_session_token,
     verify_password,
 )
+from app.models.refresh_session import RefreshSession
 from app.models.user import PasswordResetToken, User
 
 
@@ -47,9 +48,7 @@ class PasswordResetService:
         user = self.db.query(User).filter(User.id == reset_token.user_id).first()
         if user is None or not user.is_active:
             return False
-        user.hashed_password = get_password_hash(new_password)
-        reset_token.used_at = datetime.now(timezone.utc)
-        self.db.commit()
+        self._replace_password(user, new_password)
         return True
 
     def change_password(
@@ -64,9 +63,16 @@ class PasswordResetService:
         if not self._can_change_password(user, current_password):
             return False
         assert user is not None
-        user.hashed_password = get_password_hash(new_password)
-        self.db.commit()
+        self._replace_password(user, new_password)
         return True
+
+    def _replace_password(self, user: User, new_password: str) -> None:
+        """改密与撤销全部旧会话、旧邮件链接在同一事务完成。"""
+        user.hashed_password = get_password_hash(new_password)
+        now = datetime.now(timezone.utc)
+        self.db.query(RefreshSession).filter_by(user_id=user.id, revoked_at=None).update({"revoked_at": now})
+        self.db.query(PasswordResetToken).filter_by(user_id=user.id, used_at=None).update({"used_at": now})
+        self.db.commit()
 
     def _get_active_token(self, token: str) -> PasswordResetToken | None:
         """用于按原始token查找仍可使用的记录。"""
@@ -74,6 +80,7 @@ class PasswordResetService:
         reset_token = (
             self.db.query(PasswordResetToken)
             .filter(PasswordResetToken.token_hash == token_hash)
+            .with_for_update()
             .first()
         )
         if reset_token is None or reset_token.used_at is not None:

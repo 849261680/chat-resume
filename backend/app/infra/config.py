@@ -51,7 +51,7 @@ class Settings(BaseSettings):
 
     # Security
     SECRET_KEY: str = os.getenv("SECRET_KEY", DEFAULT_SECRET_KEY)
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 8  # 8 days
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_SESSION_EXPIRE_DAYS: int = int(
         os.getenv("REFRESH_SESSION_EXPIRE_DAYS", "30")
     )
@@ -224,6 +224,20 @@ class Settings(BaseSettings):
     AGENT_SESSION_CONFIRMATION_TIMEOUT_SECONDS: int = int(
         os.getenv("AGENT_SESSION_CONFIRMATION_TIMEOUT_SECONDS", "600")
     )
+
+    @property
+    def deployed(self) -> bool:
+        """除显式本地和测试环境外使用生产保护。"""
+        return self.APP_ENV.strip().lower() not in _LOCAL_APP_ENVS
+
+    def model_post_init(self, context: object) -> None:
+        """正式部署不能通过残留环境变量意外降低安全级别。"""
+        if self.deployed:
+            self.AUTH_COOKIE_SECURE = True
+            self.ACCESS_TOKEN_EXPIRE_MINUTES = min(self.ACCESS_TOKEN_EXPIRE_MINUTES, 30)
+            self.AGENT_TRACE_LOG_ENABLED = False
+            self.AGENT_TRACE_CHUNK_LOG_ENABLED = False
+            self.LOG_FORMAT = "json"
 
     model_config = {"case_sensitive": True, "env_file": ".env", "extra": "ignore"}
 

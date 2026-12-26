@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.entrypoints.http.deps import get_current_user, require_active_subscription
 from app.infra.config import settings
+from app.infra.rate_limit import limit
 from app.infra.database import SessionLocal, get_db
 from app.models.resume import ResumeUploadJob
 from app.schemas.resume import ResumeCreate
@@ -275,6 +276,7 @@ async def upload_resume(
             ),
         )
 
+    limit(db, "upload", current_user["id"], 10, 60)
     require_resume_slot(db, current_user["id"])
     file_service = FileService()
     file_path = None
@@ -283,7 +285,7 @@ async def upload_resume(
 
     try:
         stage = "save_file"
-        file_content = await file.read()
+        file_content = await file.read(settings.MAX_FILE_SIZE + 1)
         file_path = await file_service.save_uploaded_file(
             UploadedFileContent(
                 filename=filename,
@@ -382,12 +384,13 @@ async def get_resume_upload_job(
 async def upload_jd_image_for_ocr(
     file: UploadFile = File(...),
     current_user: dict = Depends(require_active_subscription),
+    db: Session = Depends(get_db),
 ):
     """用于接收 JD 图片并调用视觉模型识别文字。"""
-    del current_user
+    limit(db, "ocr", current_user["id"], 10, 60)
     _validate_jd_image(file)
 
-    image_bytes = await file.read()
+    image_bytes = await file.read(settings.JD_OCR_MAX_FILE_SIZE + 1)
     if not image_bytes:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

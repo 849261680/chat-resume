@@ -54,7 +54,10 @@ def _configure_braintrust() -> None:
         )
 
 
-_configure_braintrust()
+from app.infra.config import settings
+
+if not settings.deployed:
+    _configure_braintrust()
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -64,7 +67,6 @@ from sqlalchemy.orm import Session
 
 from app.entrypoints.http.deps import authenticate_token_with_db
 from app.entrypoints.http.router import api_router
-from app.infra.config import settings
 from app.services.llm.usage import request_feature, usage_scope
 from app.infra.database import SessionLocal, get_db
 from app.infra.db_request_logging import (
@@ -134,7 +136,7 @@ _AUTH_EXEMPT_PATHS = {
 }
 _SLOW_REQUEST_LOG_MS = 1000.0
 _SENSITIVE_PARAM_NAMES = re.compile(
-    r"(authorization|access[_-]?key|api[_-]?key|token|secret|password|cookie)",
+    r"(authorization|access[_-]?key|api[_-]?key|token|secret|password|cookie|code|signature|email|state)",
     re.IGNORECASE,
 )
 

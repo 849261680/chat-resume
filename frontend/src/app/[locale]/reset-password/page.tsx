@@ -10,6 +10,7 @@ import { motion } from 'framer-motion'
 import { useTranslations } from 'next-intl'
 import { useSearchParams } from 'next/navigation'
 import type { ReactNode } from 'react'
+import { usePasswordResetAvailable } from '@/hooks/usePasswordResetAvailable'
 import { Suspense, useState } from 'react'
 import { useForm, type UseFormRegisterReturn } from 'react-hook-form'
 import toast from 'react-hot-toast'
@@ -37,6 +38,14 @@ export default function ResetPasswordPage() {
 // 用于根据URL token切换找回和重置表单。
 function ResetPasswordContent() {
   const searchParams = useSearchParams()
+  const t = useTranslations('auth')
+  const available = usePasswordResetAvailable()
+  if (available === null) return null
+  if (!available) return (
+    <AuthShell title={t('resetPassword.requestTitle')} subtitle={t('resetPassword.unavailable')}>
+      <AuthBackLink />
+    </AuthShell>
+  )
   const token = searchParams.get('token') || ''
 
   return token ? <ResetPasswordFormView token={token} /> : <ForgotPasswordFormView />

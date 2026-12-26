@@ -27,7 +27,7 @@ class RefreshSessionService:
         """用于保存当前请求复用的数据库会话。"""
         self.db = db
 
-    def create_session(self, user_id: int) -> tuple[RefreshSession, str]:
+    def create_session(self, user_id: int, previous: RefreshSession | None = None) -> tuple[RefreshSession, str]:
         """用于给用户签发一条新的刷新会话记录。"""
         raw_token = generate_session_token()
         session = RefreshSession(
@@ -37,6 +37,10 @@ class RefreshSessionService:
             + timedelta(days=settings.REFRESH_SESSION_EXPIRE_DAYS),
         )
         self.db.add(session)
+        self.db.flush()
+        if previous is not None:
+            previous.last_used_at = previous.revoked_at = datetime.now(timezone.utc)
+            previous.replaced_by_session_id = session.id
         self.db.commit()
         self.db.refresh(session)
         return session, raw_token
@@ -46,6 +50,7 @@ class RefreshSessionService:
         return (
             self.db.query(RefreshSession)
             .filter(RefreshSession.token_hash == hash_session_token(raw_token))
+            .with_for_update()
             .first()
         )
 
@@ -58,14 +63,6 @@ class RefreshSessionService:
         return _coerce_database_datetime(session.expires_at) >= datetime.now(
             timezone.utc
         )
-
-    def touch_session(self, session: RefreshSession) -> RefreshSession:
-        """用于记录一次成功刷新，便于后续排查和审计。"""
-        session.last_used_at = datetime.now(timezone.utc)
-        self.db.add(session)
-        self.db.commit()
-        self.db.refresh(session)
-        return session
 
     def revoke_session(
         self,

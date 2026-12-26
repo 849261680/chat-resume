@@ -276,7 +276,9 @@ class TestAuth:
             db.add(google_user)
             db.commit()
             db.refresh(google_user)
-            google_token = create_access_token(google_user.id)
+            from app.services.domain import RefreshSessionService
+            session, _ = RefreshSessionService(db).create_session(google_user.id)
+            google_token = create_access_token(google_user.id, session.id, timedelta(minutes=30))
         finally:
             db.close()
 
@@ -342,6 +344,7 @@ class TestAuth:
 
             def __init__(self):
                 """用于初始化测试邮件发件箱。"""
+                self.available = True
                 self.reset_links: list[str] = []
 
             def send_password_reset(self, *, email: str, reset_link: str) -> None:
@@ -391,6 +394,7 @@ class TestAuth:
 
             def __init__(self):
                 """用于初始化测试邮件发件箱。"""
+                self.available = True
                 self.reset_links: list[str] = []
 
             def send_password_reset(self, *, email: str, reset_link: str) -> None:
@@ -4878,3 +4882,63 @@ def test_agent_quota_by_message_and_distinct_target(client, monkeypatch):
         db.commit()
     blocked = send(2)
     assert blocked.status_code == 402 and blocked.json()["detail"] == "plus_ai"
+
+
+def test_hardened_unavailable_mail(client, monkeypatch):
+    """停用发信时，无论邮箱存在与否都明确提示，且不起草重置令牌。"""
+    from app.entrypoints.http import auth
+    from app.models.user import PasswordResetToken
+
+    monkeypatch.setattr(auth.password_reset_mailer.config, "PASSWORD_RESET_SMTP_HOST", "")
+    assert client.get("/api/auth/password-reset-status").json() == {"available": False}
+    assert client.post("/api/auth/reset-password",
+                       json={"token": "unused-reset-token", "password": "newpass123"}).status_code == 503
+    _register(client, "no-mail@example.com")
+    for email in ["no-mail@example.com", "other@example.com"]:
+        response = client.post("/api/auth/forgot-password", json={"email": email})
+        assert response.status_code == 503
+    with _TestingSession() as db:
+        assert db.query(PasswordResetToken).count() == 0
+
+
+def test_hardened_password_change_revokes_other_sessions(client):
+    """修改密码后旧设备不能以原访问或刷新凭证继续使用服务。"""
+    email = "session-change@example.com"
+    _register(client, email)
+    other = _anonymous_client()
+    previous = _login(other, email)
+    _login(client, email)
+    response = client.post("/api/auth/change-password", json={
+        "current_password": "password123", "new_password": "updated-pass123",
+    })
+    assert response.is_success
+    assert other.get("/api/resumes/", headers=_auth_headers(previous)).status_code == 401
+    assert other.post("/api/auth/refresh").status_code == 401
+    assert client.get("/api/auth/me").is_success
+
+
+def test_hardened_logout_revokes_access(client):
+    """退出设备使该次登录签发的访问凭证立即失效。"""
+    _register(client, "session-exit@example.com")
+    previous = _login(client, "session-exit@example.com")
+    assert client.post("/api/auth/logout").is_success
+    assert client.get("/api/auth/me", headers=_auth_headers(previous)).status_code == 401
+
+
+def test_login_throttle(client, monkeypatch):
+    """同一邮箱大小写共享限额，其他账号仍可登录。"""
+    def attempt(email):
+        """模拟用户输错密码。"""
+        return client.post("/api/auth/login", data={"username": email, "password": "wrong"})
+
+    from app.infra import rate_limit
+    from types import SimpleNamespace
+    clock = SimpleNamespace(time=lambda: 600)
+    monkeypatch.setattr(rate_limit, "time", clock)
+    for _ in range(10):
+        assert attempt("one@example.com").status_code == 401
+    limited = attempt("ONE@example.com")
+    assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 0
+    assert attempt("two@example.com").status_code == 401
+    clock.time = lambda: 901
+    assert attempt("one@example.com").status_code == 401

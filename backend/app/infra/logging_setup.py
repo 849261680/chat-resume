@@ -162,6 +162,8 @@ class InterceptHandler(logging.Handler):
             if not key.startswith("_") and key not in _STANDARD_LOG_RECORD_KEYS
         }
         extra["logger_name"] = record.name
+        if settings.deployed:
+            extra["_source"] = f"{record.module}.{record.lineno}"
         for key, value in _context_defaults().items():
             extra.setdefault(key, value)
 
@@ -174,6 +176,19 @@ class InterceptHandler(logging.Handler):
 def _patch_loguru_record(record: Any) -> None:
     """用于处理patchlogururecord。"""
     extra = record["extra"]
+    if settings.deployed:
+        metrics = {k: v for k, v in extra.items()
+                   if k in {"http_status", "request_ms", "status_code", "duration_ms", "latency_ms", "success"}
+                   and isinstance(v, (int, float))}
+        if record["exception"]:
+            metrics["error_type"] = record["exception"].type.__name__
+        record["exception"] = None
+        source = extra.get("_source", f"{record['module']}.{record['line']}")
+        if record["message"] not in {"request.started", "request.finished", "request.failed"}:
+            record["message"] = source
+        extra.clear()
+        extra.update(metrics)
+        return
     extra.setdefault("logger_name", record["name"])
     for key, value in _context_defaults().items():
         extra.setdefault(key, value)

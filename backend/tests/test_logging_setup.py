@@ -199,3 +199,21 @@ def test_text_agent_tool_trace_uses_compact_mainline(tmp_path, monkeypatch):
     assert "ok=true ms=1256.71ms diffs=1" in file_output
     assert "agent=resume_agent" not in file_output
     assert "result=" not in file_output
+
+
+def test_production_log_sinks_omit_user_data(tmp_path, monkeypatch, capsys):
+    """正式输出只带事件标识、异常类型和必要指标。"""
+    path = tmp_path / "backend.log"
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "LOG_FORMAT", "json")
+    monkeypatch.setattr(settings, "BACKEND_LOG_FILE", str(path))
+    logging_setup.configure_logging()
+    try:
+        raise ValueError("synthetic-secret")
+    except ValueError:
+        logging.getLogger("app.main").exception("reset for synthetic-secret@example.invalid",
+            extra={"query_params": {"code": "synthetic-secret"}, "text_preview": "synthetic-secret"})
+    output = capsys.readouterr().err + path.read_text()
+    assert "synthetic-secret" not in output
+    assert "ValueError" in output
+    assert "test_logging_setup." in output

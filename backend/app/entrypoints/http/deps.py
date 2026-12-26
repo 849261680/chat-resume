@@ -11,14 +11,15 @@ from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError
+from jwt import InvalidTokenError
 from sqlalchemy.orm import Session
 
 from app.infra.config import settings
 from app.infra.database import get_db
 from app.infra.security import decode_access_token
 from app.services.entitlements import user_plan
-from app.services.domain import UserService
+from app.services.domain import RefreshSessionService, UserService
+from app.models.refresh_session import RefreshSession
 
 # 这里关闭自动报错，方便中间件和依赖统一复用同一套鉴权逻辑。
 oauth2_scheme = OAuth2PasswordBearer(
@@ -52,7 +53,7 @@ def _decode_token_claims(token: str) -> dict:
         if user_id_str is None:
             raise _credentials_exception()
         user_id = int(user_id_str)
-    except (JWTError, ValueError, TypeError):
+    except (InvalidTokenError, ValueError, TypeError):
         raise _credentials_exception()
     return {"id": user_id, **payload}
 
@@ -74,6 +75,9 @@ def authenticate_token_with_db(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """用于给中间件和依赖复用完整的令牌鉴权流程。"""
     claims = _decode_token_claims(token)
+    session = db.get(RefreshSession, claims["sid"])
+    if not session or session.user_id != claims["id"] or not RefreshSessionService(db).is_session_active(session):
+        raise _credentials_exception()
     user_service = UserService(db)
     user = user_service.get_by_id(claims["id"])
     if user is None:
@@ -91,27 +95,17 @@ def _get_cached_request_value(request: Request, key: str) -> Any:
 async def get_current_user_claims(
     request: Request,
     token: str | None = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
 ):
-    """用于在只需声明信息时避免额外查询用户表。"""
-    cached_claims = _get_cached_request_value(request, "current_user_claims")
-    if cached_claims is not None:
-        return cached_claims
-    resolved_token = _get_request_token(request, token)
-    if not resolved_token:
+    """仅复用经会话校验的声明。"""
+    cached = _get_cached_request_value(request, "current_user_claims")
+    if cached is not None:
+        return cached
+    resolved = _get_request_token(request, token)
+    if not resolved:
         raise _credentials_exception()
-
-    started_at = perf_counter()
-    decode_started_at = perf_counter()
-    claims = _decode_token_claims(resolved_token)
+    claims, request.state.current_user = authenticate_token_with_db(resolved, db)
     request.state.current_user_claims = claims
-    decode_elapsed_ms = (perf_counter() - decode_started_at) * 1000
-    total_elapsed_ms = (perf_counter() - started_at) * 1000
-    logger.debug(
-        "get_current_user_claims timings user_id=%s decode_ms=%.2f total_ms=%.2f",
-        claims["id"],
-        decode_elapsed_ms,
-        total_elapsed_ms,
-    )
     return claims
 
 

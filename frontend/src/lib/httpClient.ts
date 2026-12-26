@@ -62,6 +62,10 @@ export async function handleApiResponse<T>(
 ): Promise<T> {
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}))
+    if (response.status === 429) {
+      const zh = typeof document !== 'undefined' && document.documentElement.lang.startsWith('zh')
+      throw new Error(zh ? '操作过于频繁，请稍后再试。' : 'Too many attempts. Please try again later.')
+    }
     const detail = errorData.detail
     if (response.status === 402 || detail === 'active_subscription_required') {
       throw new Error(quotaMessage(detail))

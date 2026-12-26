@@ -9,10 +9,10 @@ import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Union
+from typing import Any
 from urllib.parse import urlencode
 
-from jose import jwt
+import jwt
 from passlib.context import CryptContext
 
 from app.infra.config import settings
@@ -22,44 +22,22 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 ALGORITHM = "HS256"
 
 
-def create_access_token(
-    subject: Union[str, Any], expires_delta: timedelta | None = None
-) -> str:
-    """用于签发短期访问令牌给后续 API 鉴权使用。"""
-    return create_token(
-        subject=subject, expires_delta=expires_delta, token_type="access"
-    )
-
-
-def create_refresh_token(
-    subject: Union[str, Any], expires_delta: timedelta | None = None
-) -> str:
-    """用于兼容旧流程生成刷新令牌。"""
-    return create_token(
-        subject=subject, expires_delta=expires_delta, token_type="refresh"
-    )
-
-
-def create_token(
-    subject: Union[str, Any],
-    expires_delta: timedelta | None = None,
-    token_type: str = "access",
-) -> str:
-    """用于复用统一的 JWT 编码逻辑。"""
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
-    else:
-        expire = datetime.now(timezone.utc) + timedelta(
-            minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
-        )
-    to_encode = {"exp": expire, "sub": str(subject), "type": token_type}
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+def create_access_token(subject: int, session_id: int, expires_delta: timedelta) -> str:
+    """访问令牌绑定可撤销的登录会话。"""
+    claims = {
+        "sub": str(subject), "sid": session_id, "type": "access",
+        "exp": datetime.now(timezone.utc) + expires_delta,
+    }
+    return jwt.encode(claims, settings.SECRET_KEY, algorithm=ALGORITHM)
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
-    """用于解析 JWT 并返回其中的声明。"""
-    return jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
+    """只接受包含有效期与会话编号的访问令牌。"""
+    claims = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM],
+                        options={"require": ["sub", "sid", "exp"]})
+    if claims.get("type") != "access" or type(claims["sid"]) is not int:
+        raise jwt.InvalidTokenError("Unexpected token type")
+    return claims
 
 
 def generate_session_token() -> str:

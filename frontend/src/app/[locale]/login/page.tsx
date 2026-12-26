@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic'
 
 import { motion } from 'framer-motion'
 import { Link } from '@/i18n/navigation'
+import { usePasswordResetAvailable } from '@/hooks/usePasswordResetAvailable'
 import { Suspense, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useSearchParams } from 'next/navigation'
@@ -50,6 +51,7 @@ function navigateAfterLogin(path: string) {
 
 // 登录页，Coinbase 风格：白底深色文字，蓝色 pill 按钮
 export default function LoginPage() {
+  const available = usePasswordResetAvailable()
   const [showPassword, setShowPassword] = useState(false)
   const { login, isLoading } = useAuth()
   const { register, handleSubmit, formState: { errors } } = useForm<LoginForm>()
@@ -133,9 +135,9 @@ export default function LoginPage() {
               <div>
                 <div className="flex items-center justify-between gap-4">
                   <label className="label">{t('fields.password')}</label>
-                  <Link href="/reset-password" className="text-sm font-semibold" style={{ color: '#0052ff' }}>
+                  {available && <Link href="/reset-password" className="text-sm font-semibold" style={{ color: '#0052ff' }}>
                     {t('login.forgotPassword')}
-                  </Link>
+                  </Link>}
                 </div>
                 <div className="relative">
                   <input

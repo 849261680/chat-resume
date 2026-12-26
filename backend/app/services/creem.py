@@ -81,6 +81,42 @@ def paid_period(row: BillingSubscription) -> bool:
     return data.get("mode") == expected and (data.get("until") or 0) > datetime.now(timezone.utc).timestamp()
 
 
+def full_discount(checkout: dict, data: dict) -> dict | None:
+    """Bind the discount to the original order, transaction and price without storing customer data."""
+    order = checkout.get("order") or {}
+    discount = checkout.get("discount") or {}
+    if not isinstance(order, dict) or not isinstance(discount, dict):
+        return None
+    if not discount.get("id") or not order.get("transaction") or not order.get("id"):
+        return None
+    if discount.get("type") != "percentage" or discount.get("amount") != 100 or discount.get("duration") != "once":
+        return None
+    amount = order.get("amount")
+    if type(amount) is not int or amount <= 0 or order.get("discount_amount") != amount:
+        return None
+    if type(order.get("amount_due")) is not int or type(order.get("amount_paid")) is not int:
+        return None
+    expected = {"status": "paid", "amount_due": 0, "amount_paid": 0, "currency": "USD",
+                "product": data["product"], "discount": discount["id"]}
+    if not expected.items() <= order.items() or identifier(checkout.get("product")) != data["product"]:
+        return None
+    return {"order": identifier(order["id"]), "transaction": identifier(order["transaction"]), "amount": amount}
+
+
+def discounted_status(sub: dict, transaction: dict, previous: dict) -> str:
+    """Match the current invoice to the original free order, never to a later renewal."""
+    proof = previous.get("full_discount")
+    if not proof or sub.get("status") not in {"active", "scheduled_cancel"}:
+        return "SUSPENDED"
+    expected = {"id": proof["transaction"], "order": proof["order"], "amount": proof["amount"],
+                "subscription": sub["id"], "status": "paid", "currency": "USD"}
+    if not expected.items() <= transaction.items() or type(transaction.get("period_end")) is not int or transaction["period_end"] <= 0:
+        return "SUSPENDED"
+    if transaction.get("refunded_amount") or previous.get("blocked_transaction") == transaction["id"]:
+        return "REFUNDED"
+    return "ACTIVE"
+
+
 def payment_status(data: dict, transaction: dict, previous: dict) -> str:
     """Use the latest transaction, not the delivery order of webhook notifications."""
     status = data.get("status")
@@ -88,9 +124,13 @@ def payment_status(data: dict, transaction: dict, previous: dict) -> str:
         return "CANCELLED" if status == "canceled" else "EXPIRED"
     if status not in {"active", "scheduled_cancel", "past_due"}:
         return "SUSPENDED"
-    amount = transaction.get("amount_paid") or 0
+    amount = transaction.get("amount_paid")
+    if type(amount) is not int or amount < 0:
+        return "SUSPENDED"
+    if amount == 0:
+        return discounted_status(data, transaction, previous)
     # The catalog is USD, but the actual charge can be in the buyer’s local currency.
-    if not transaction.get("id") or amount <= 0 or not transaction.get("currency"):
+    if not transaction.get("id") or not transaction.get("currency"):
         return "SUSPENDED"
     if previous.get("blocked_transaction") == transaction["id"] or (transaction.get("refunded_amount") or 0) >= amount:
         return "REFUNDED"
@@ -109,6 +149,9 @@ async def checkout_subscription(row: BillingSubscription, data: dict) -> str | N
         row.status = "EXPIRED"
     if result.get("status") != "completed":
         return None
+    proof = full_discount(result, data)
+    if proof:
+        data["full_discount"] = proof
     return identifier(result.get("subscription"))
 
 
@@ -134,7 +177,12 @@ async def refresh(row: BillingSubscription, blocked: str | None = None) -> None:
     if row.status == "REFUNDED":
         data["blocked_transaction"] = transaction["id"]
     if row.status == "ACTIVE":
-        data["until"] = period_end(sub, transaction)
+        until = period_end(sub, transaction)
+        if transaction["amount_paid"] == 0:
+            until = min(until, data.setdefault("discount_until", until))
+        else:
+            data.pop("full_discount", None)
+        data["until"] = until
     data.pop("approval_url", None)
     data["scheduled_cancel"] = sub.get("status") == "scheduled_cancel"
     row.provider_subscription_id = key

@@ -5264,7 +5264,8 @@ class TestCreemBilling:
         monkeypatch.setattr(settings, "APP_ENV", "production")
         assert client.get(path).status_code == 503
 
-    def test_creem_subscription(self, monkeypatch):
+    @pytest.mark.parametrize("full_discount", [False, True])
+    def test_creem_subscription(self, monkeypatch, full_discount):
         """Verify checkout, provider isolation, authenticated renewal, refund and cancellation."""
         import hmac
         import httpx
@@ -5278,7 +5279,7 @@ class TestCreemBilling:
             monkeypatch.setattr(settings, "CREEM_" + key, value)
         product = {"id": "prod_plus", "price": 1000, "currency": "USD", "mode": "test",
                    "status": "active", "billing_period": "every-month", "billing_type": "recurring"}
-        checkout = {"id": "ch_1", "mode": "test", "status": "pending", "product": "prod_plus",
+        checkout: dict = {"id": "ch_1", "mode": "test", "status": "pending", "product": "prod_plus",
                     "checkout_url": "https://www.creem.io/test/checkout/ch_1"}
         transaction = {"id": "tran_1", "status": "paid", "amount_paid": 1000, "currency": "USD"}
         sub = {"id": "sub_1", "mode": "test", "status": "active", "product": product,
@@ -5342,10 +5343,30 @@ class TestCreemBilling:
         assert webhook("evt_1", "subscription.paid", sub).status_code == 502
         assert client.get("/api/billing/entitlements").json()["plan"] == "free"
         sub["product"] = product
+        if full_discount:
+            # Sandbox reports the full discount on the order but zero on last_transaction.
+            checkout["discount"] = {"id": "dis_1", "type": "percentage", "amount": 100, "duration": "once"}
+            checkout["order"] = {"id": "ord_1", "transaction": "tran_1", "product": "prod_plus",
+                                 "amount": 1000, "discount": "dis_1", "discount_amount": 1000,
+                                 "amount_paid": 0, "amount_due": 0, "currency": "USD", "status": "paid"}
+            transaction.update(amount_paid=0, amount=1000, order="ord_1", discount_amount=0,
+                               subscription="sub_1", period_end=4070908800000, refunded_amount=None)
         for _ in range(2):
             assert webhook("evt_1", "subscription.paid", sub).status_code == 200
         assert client.get("/api/billing/entitlements").json()["plan"] == "plus"
         assert client.get("/api/billing/status").json()["subscription_id"] == "sub_1"
+        if full_discount:
+            assert client.post(path + "/subscriptions/sub_1/sync").status_code == 200
+            assert client.get("/api/billing/entitlements").json()["plan"] == "plus"
+            assert webhook("evt_dispute", "dispute.created", {"mode": "test", "subscription": sub,
+                                                               "transaction": transaction}).status_code == 200
+            assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+            transaction.update(id="tran_new", order="ord_new")
+            assert webhook("evt_zero", "subscription.paid", sub).status_code == 200
+            assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+            transaction.update(amount_paid=1000)
+            assert webhook("evt_renewal", "subscription.paid", sub).status_code == 200
+            assert client.get("/api/billing/entitlements").json()["plan"] == "plus"
         refund = {"mode": "test", "status": "succeeded", "subscription": sub, "transaction": transaction}
         transaction["refunded_amount"] = 500
         assert webhook("evt_2", "refund.created", refund).status_code == 200

@@ -1,0 +1,47 @@
+# 定时检查生产数据库连接和用户访问简历的实际 API 路径。
+name: Production availability
+
+on:
+  workflow_dispatch:
+    inputs:
+      drill:
+        description: Simulate a failed check to verify notifications
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 * * * *'
+
+permissions: {}
+
+jobs:
+  availability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      HEALTH_URL: https://chat-resume-production-d148.up.railway.app/health
+      RESUMES_URL: https://www.chatresume.tech/api/resumes
+    steps:
+      - name: Check backend and database
+        shell: bash
+        run: |
+          curl -fsS --max-time 15 --retry 2 "$HEALTH_URL" | jq -e '.status == "healthy"'
+
+      - name: Check anonymous resume requests through the frontend
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          status=$(curl -sS --max-time 15 --retry 2 -o /dev/null -w '%{http_code}' "$RESUMES_URL")
+          echo "Anonymous resume request returned HTTP $status (expected 401)"
+          test "$status" = 401
+
+      - name: Check storefront and recovery mail configuration
+        if: ${{ !cancelled() }}
+        run: |
+          for url in https://www.chatresume.tech/en https://www.chatresume.tech/en/pricing; do
+            curl -fsS --retry 2 --max-time 20 "$url" | grep -i 'Chat Resume' >/dev/null
+          done
+          curl -fsS --retry 2 --max-time 15 https://www.chatresume.tech/api/auth/password-reset-status | jq -e '.available == true'
+
+      - name: Simulated failure for a manual drill
+        if: ${{ inputs.drill }}
+        run: exit 1

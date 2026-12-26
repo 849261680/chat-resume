@@ -181,3 +181,43 @@ test('同账号刷新保留草稿，另一标签切换账号后清空旧资料',
   const unchanged = await page.request.get(apiBase + '/api/auth/me')
   expect(await unchanged.json()).toMatchObject({ email: first, full_name: null })
 })
+
+// Creem uses its own quote, confirmation and return sync even when PayPal is unavailable.
+test('Creem checkout requires a verified price and a paid return', async ({ page }) => {
+  await registerUser(page, uniqueEmail('creem'))
+  await page.waitForURL('**/zh/dashboard', { timeout: 25000 })
+  const quote = { price: '10.00', currency_code: 'USD', interval: 'MONTH' }
+  await page.route('**/api/billing/paypal/plan', route => route.fulfill({ status: 503 }))
+  await page.route('**/api/billing/creem/plan', route => route.fulfill({ json: quote }))
+  let state = 'FREE'
+  await page.route('**/api/billing/status', route => route.fulfill({ json: {
+    provider: state === 'FREE' ? null : 'creem', status: state,
+    subscription_id: state === 'APPROVAL_PENDING' ? 'ch_1' : 'sub_1',
+  } }))
+  await page.route('**/api/billing/creem/subscriptions', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ price: '10.00', currency_code: 'USD', locale: 'en' })
+    state = 'APPROVAL_PENDING'
+    return route.fulfill({ json: { approval_url: 'https://www.creem.io/test/checkout/ch_1' } })
+  })
+  await page.route('https://www.creem.io/test/checkout/ch_1', route => route.fulfill({ body: 'Hosted checkout' }))
+  await page.goto('/en/settings?upgrade=1&checkout=plus')
+  await expect(page.getByRole('button', { name: 'Pay with PayPal' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Pay by card' }).click()
+  await expect(page).toHaveURL('https://www.creem.io/test/checkout/ch_1')
+  await page.route('**/api/billing/creem/subscriptions/ch_1/sync', route => {
+    state = 'ACTIVE'
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/billing/entitlements', route => route.fulfill({ json: {
+    plan: state === 'ACTIVE' ? 'plus' : 'free', entitlements: {},
+  } }))
+  await page.goto('/en/settings?billing=creem')
+  await expect(page.getByText(/Current plan.*Plus/i)).toBeVisible()
+  await page.route('**/api/billing/creem/subscriptions/sub_1/cancel', route => {
+    state = 'CANCELLED'
+    return route.fulfill({ json: { ok: true } })
+  })
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Cancel subscription' }).click()
+  await expect(page.getByText(/Current plan.*Free/i)).toBeVisible()
+})

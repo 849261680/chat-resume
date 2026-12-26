@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.models.billing import BillingSubscription, BillingUsage
 from app.models.resume import Resume, ResumeChatMessage
 from app.models.user import User
+from app.services.creem import paid_period
 from app.services.paypal_payments import current_payment_refunded
 
 
@@ -43,6 +44,8 @@ def active_subscription(db: Session, user_id: int) -> BillingSubscription | None
 def user_plan(db: Session, user_id: int) -> Plan:
     """从本地订阅状态解析当前权益。"""
     subscription = active_subscription(db, user_id)
+    if subscription and subscription.provider == "creem":
+        return PLUS if paid_period(subscription) else FREE
     if subscription and not current_payment_refunded(db, subscription):
         return PLUS
     return FREE

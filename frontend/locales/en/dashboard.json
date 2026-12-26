@@ -1,9 +1,9 @@
 {
-  "syncFailed": "Could not verify PayPal status. Retry or cancel the pending subscription.",
+  "syncFailed": "Could not verify payment status. Try again.",
   "supportPayment": "Contact support",
   "renewal": "Renews monthly until cancelled.",
   "priceRetry": "Price unavailable. Retry",
-  "checkPending": "Check pending payment with PayPal",
+  "checkPending": "Check pending payment",
   "checkoutRetry": "Check your subscription and the latest price before retrying.",
   "dashboard": {
     "title": "Dashboard"
@@ -41,14 +41,15 @@
     "profileTitle": "Profile",
     "profileSubtitle": "Update identity information used in resumes.",
     "cancelSubscription": "Cancel subscription",
-    "confirmCancel": "Cancel your PayPal subscription? Automatic renewal will stop and any active Plus benefits will end immediately.",
+    "confirmCancel": "Cancel your subscription? Automatic renewal will stop and any active Plus benefits will end immediately.",
     "cancelFailed": "Cancellation failed. Please try again.",
     "subscription": {
-      "REFUNDED": "This payment was fully refunded. Plus benefits have ended. PayPal auto-renewal is still on.",
+      "REFUNDED": "This payment was fully refunded. Plus benefits have ended. Check your renewal status before subscribing again.",
       "PAYMENT_FAILED": "Payment failed. Check your PayPal payment method. You still have Plus access for now.",
       "ACTIVE": "Subscription active",
-      "APPROVAL_PENDING": "Awaiting PayPal approval",
+      "APPROVAL_PENDING": "Awaiting payment confirmation",
       "CANCELLED": "Subscription cancelled",
+      "SCHEDULED_CANCEL": "Renewal is off. Access continues until the paid period ends.",
       "SUSPENDED": "Subscription suspended",
       "EXPIRED": "Subscription expired"
     },
@@ -64,7 +65,11 @@
     "total": "Total due",
     "contact": "Contact information",
     "paymentMethod": "Payment method",
-    "paypalDescription": "Continue to PayPal to authorize the subscription.",
+    "cardTitle": "Credit or debit card",
+    "cardDescription": "Creem handles checkout and shows any applicable taxes before payment.",
+    "cardPay": "Pay by card",
+    "taxNote": "Final total shown at checkout",
+    "resumeCheckout": "Resume card checkout",
     "paypalPay": "Pay with PayPal",
     "paypalRedirecting": "Redirecting...",
     "passwordTitle": "Change password",

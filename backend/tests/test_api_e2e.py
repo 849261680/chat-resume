@@ -1279,7 +1279,7 @@ class TestBilling:
         )
         monkeypatch.setattr(
             billing_routes,
-            "_open_paypal_subscription",
+            "open_subscription",
             lambda db, user_id: None,
         )
         email = "billing_race@example.com"
@@ -5231,3 +5231,144 @@ def test_versioned_resume_progress():
     assert progress(resume) == "optimized"
     del resume.content["summary"]
     assert progress(resume) == "analyzed"
+
+
+class TestCreemBilling:
+    """通过真实 HTTP 路由和隔离数据库验证 Creem 月付。"""
+
+    def test_creem_plan(self, client, monkeypatch):
+        """禁用时不展示，启用时只接受匹配环境的月付美元商品。"""
+        import httpx
+        from app.infra.config import settings
+
+        path = "/api/billing/creem/plan"
+        monkeypatch.setattr(settings, "CREEM_MODE", "off")
+        assert client.get(path).json() == {"enabled": False}
+        monkeypatch.setattr(settings, "CREEM_MODE", "test")
+        monkeypatch.setattr(settings, "CREEM_API_KEY", "creem_test_fixture")
+        monkeypatch.setattr(settings, "CREEM_PRODUCT_ID", "prod_plus")
+        monkeypatch.setattr(settings, "CREEM_WEBHOOK_SECRET", "fixture")
+        product = {"id": "prod_plus", "price": 1000, "currency": "USD", "mode": "test",
+                   "status": "active", "billing_period": "every-month", "billing_type": "recurring"}
+
+        async def send(self, request, **kwargs):
+            """只允许测试域名和服务端配置的商品。"""
+            assert str(request.url) == "https://test-api.creem.io/v1/products/prod_plus"
+            assert request.headers["x-api-key"] == "creem_test_fixture"
+            return httpx.Response(200, json=product, request=request)
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+        assert client.get(path).json() == {"price": "10.00", "currency_code": "USD", "interval": "MONTH"}
+        product["billing_period"] = "every-year"
+        assert client.get(path).status_code == 502
+        monkeypatch.setattr(settings, "APP_ENV", "production")
+        assert client.get(path).status_code == 503
+
+    def test_creem_subscription(self, monkeypatch):
+        """Verify checkout, provider isolation, authenticated renewal, refund and cancellation."""
+        import hmac
+        import httpx
+        from app.infra.config import settings
+        from app.entrypoints.http import billing
+
+        client = TestClient(app, base_url="https://testserver")
+        monkeypatch.setattr(billing, "PayPalBillingService", QuotedPlan)
+        for key, value in {"MODE": "test", "API_KEY": "creem_test_fixture", "PRODUCT_ID": "prod_plus",
+                           "WEBHOOK_SECRET": "fixture"}.items():
+            monkeypatch.setattr(settings, "CREEM_" + key, value)
+        product = {"id": "prod_plus", "price": 1000, "currency": "USD", "mode": "test",
+                   "status": "active", "billing_period": "every-month", "billing_type": "recurring"}
+        checkout = {"id": "ch_1", "mode": "test", "status": "pending", "product": "prod_plus",
+                    "checkout_url": "https://www.creem.io/test/checkout/ch_1"}
+        transaction = {"id": "tran_1", "status": "paid", "amount_paid": 1000, "currency": "USD"}
+        sub = {"id": "sub_1", "mode": "test", "status": "active", "product": product,
+               "current_period_end_date": "2099-01-01T00:00:00Z", "last_transaction": transaction}
+        created = []
+
+        async def send(self, request, **kwargs):
+            """Only replace the external HTTP boundary."""
+            path = request.url.path
+            if path == "/v1/subscriptions" and sub.get("unavailable"):
+                raise httpx.ReadTimeout("temporary outage", request=request)
+            if path == "/v1/products/prod_plus":
+                return httpx.Response(200, json=product, request=request)
+            if path == "/v1/checkouts" and request.method == "POST":
+                created.append(json.loads(request.content))
+                checkout.update(request_id=created[0]["request_id"], metadata=created[0]["metadata"])
+                sub["metadata"] = created[0]["metadata"]
+            if path == "/v1/checkouts":
+                return httpx.Response(200, json=checkout, request=request)
+            if path == "/v1/subscriptions/sub_1/cancel":
+                assert json.loads(request.content)["mode"] == "immediate"
+                sub["status"] = "canceled"
+            else:
+                assert path == "/v1/subscriptions" and request.url.params["subscription_id"] == "sub_1"
+            return httpx.Response(200, json=sub, request=request)
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+        path = "/api/billing/creem"
+        quote = {"price": "10.00", "currency_code": "USD", "locale": "en"}
+        assert client.post(path + "/subscriptions", json=quote).status_code == 401
+        _register(client, "creem@example.org")
+        _login(client, "creem@example.org")
+        assert client.post(path + "/subscriptions", json={**quote, "price": "1"}).status_code == 409
+        for _ in range(2):
+            result = client.post(path + "/subscriptions", json=quote)
+            assert result.status_code == 200 and result.json()["approval_url"] == checkout["checkout_url"]
+        assert len(created) == 1 and created[0]["product_id"] == "prod_plus"
+        assert "/en/settings" in created[0]["success_url"]
+        assert client.post("/api/billing/paypal/subscriptions", json=quote).status_code == 409
+        assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+        assert client.post(path + "/subscriptions/sub_other/cancel").status_code == 404
+        assert client.post(path + "/subscriptions/ch_1/sync").status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+
+        def webhook(eid, kind, obj):
+            """Sign exact bytes just like a Creem delivery."""
+            data = json.dumps({"id": eid, "eventType": kind, "object": obj, "created_at": 1798000000000}).encode()
+            sig = hmac.digest(b"fixture", data, "sha256").hex()
+            return client.post(path + "/webhook", content=data, headers={"creem-signature": sig})
+
+        assert client.post(path + "/webhook", json={}).status_code == 400
+        assert webhook("evt_mode", "subscription.paid", {**sub, "mode": "prod"}).status_code == 400
+        # Delivery can precede checkout completion or arrive during an outage.
+        assert webhook("evt_1", "subscription.paid", sub).status_code == 503
+        checkout.update(status="completed", subscription="sub_1")
+        sub["unavailable"] = True
+        assert webhook("evt_1", "subscription.paid", sub).status_code == 502
+        assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+        del sub["unavailable"]
+        sub["product"] = "prod_other"
+        assert webhook("evt_1", "subscription.paid", sub).status_code == 502
+        assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+        sub["product"] = product
+        for _ in range(2):
+            assert webhook("evt_1", "subscription.paid", sub).status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "plus"
+        assert client.get("/api/billing/status").json()["subscription_id"] == "sub_1"
+        refund = {"mode": "test", "status": "succeeded", "subscription": sub, "transaction": transaction}
+        transaction["refunded_amount"] = 500
+        assert webhook("evt_2", "refund.created", refund).status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "plus"
+        # The signed full refund can arrive before subscription reads catch up.
+        old_charge = dict(transaction, refunded_amount=1000)
+        full_refund = {**refund, "transaction": old_charge}
+        assert webhook("evt_3", "refund.created", full_refund).status_code == 200
+        assert client.get("/api/billing/status").json()["status"] == "REFUNDED"
+        assert client.post(path + "/subscriptions/sub_1/sync").status_code == 200
+        assert webhook("evt_late", "subscription.paid", sub).status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+        transaction.update(id="tran_2", refunded_amount=0, currency="EUR")
+        assert webhook("evt_4", "subscription.paid", sub).status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "plus"
+        assert webhook("evt_6", "refund.created", {**refund, "transaction": old_charge}).status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "plus"
+        sub["status"] = "scheduled_cancel"
+        assert client.post(path + "/subscriptions/sub_1/sync").status_code == 200
+        assert client.get("/api/billing/status").json()["status"] == "SCHEDULED_CANCEL"
+        sub["current_period_end_date"] = "2020-01-01T00:00:00Z"
+        assert client.post(path + "/subscriptions/sub_1/sync").status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+        assert client.post(path + "/subscriptions/sub_1/cancel").status_code == 200
+        assert webhook("evt_5", "subscription.paid", sub).status_code == 200
+        assert client.get("/api/billing/entitlements").json()["plan"] == "free"

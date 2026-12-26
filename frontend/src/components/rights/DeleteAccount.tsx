@@ -26,8 +26,8 @@ export default function DeleteAccount({ hasPassword }: { hasPassword: boolean })
       })
       const result = await response.json()
       if (result.detail === 'subscription_unresolved') return setStatus(zh ?
-        '请先取消订阅。若有待确认的 PayPal 订单或无法取消，请联系客服。' :
-        'Cancel your subscription first. Contact support about pending PayPal orders or cancellation issues.')
+        '请先取消订阅。若有待确认的订单或无法取消，请联系客服。' :
+        'Cancel your subscription first. Contact support about pending orders or cancellation issues.')
       if (result.detail === 'upload_in_progress') return setStatus(zh ? '上传处理中，请稍后重试。' : 'Wait for uploads to finish.')
       if (response.status === 403) return setStatus(zh ? '密码错误或验证码无效。' : 'Incorrect password or invalid code.')
       if (response.status === 429) return setStatus(zh ? '操作频繁，请稍后重试。' : 'Too many attempts. Please try later.')

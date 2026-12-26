@@ -129,8 +129,10 @@ def blocked_payment(kind: str, obj: dict) -> str | None:
         return transaction.get("id")
     if kind != "refund.created" or obj.get("status") != "succeeded":
         return None
-    paid = transaction.get("amount_paid") or 0
-    if paid and (transaction.get("refunded_amount") or obj.get("refund_amount") or 0) >= paid:
+    paid = transaction.get("amount_paid")
+    if type(paid) is not int or paid < 0:
+        return None
+    if (transaction.get("refunded_amount") or obj.get("refund_amount") or 0) >= paid:
         return transaction.get("id")
     return None
 

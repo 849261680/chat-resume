@@ -103,7 +103,9 @@ cover/
 
 # Vercel (keep deployment configs but ignore sensitive data)
 .vercel/
-# railway.json  # 注释掉，Railway配置应该被跟踪
+
+# Local Railway rollback snapshot
+.railway/.cac-migration.json
 
 # Local development
 # Procfile.dev  # 注释掉，开发配置可能需要被跟踪

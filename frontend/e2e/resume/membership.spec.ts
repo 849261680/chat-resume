@@ -112,6 +112,8 @@ test('Visitors can retry a failed quote and preserve Plus intent through registr
   await expect(page.getByText('10.00', { exact: true })).toBeVisible()
   await plus.click()
   await page.locator('a[href*="register?next="]').first().click()
+  await expect(page).toHaveURL(/\/en\/register\?next=/)
+  await expect(page.locator('#agree-terms')).toBeVisible()
   await expect(page.locator('a[href*="google/login"]')).toHaveAttribute('href', /upgrade=true/)
   let orders = 0
   await page.route('**/api/billing/paypal/subscriptions', route => {

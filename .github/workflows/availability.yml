@@ -45,3 +45,9 @@ jobs:
       - name: Simulated failure for a manual drill
         if: ${{ inputs.drill }}
         run: exit 1
+
+      - name: Verify a public monthly Plus quote without creating a subscription
+        shell: bash
+        run: |
+          curl -fsS --retry 3 --retry-all-errors --max-time 15 https://www.chatresume.tech/api/billing/paypal/plan |
+            jq -e '.interval == "MONTH" and .currency_code == "USD" and (.price | tonumber > 0) and (keys == ["currency_code","interval","price"])'

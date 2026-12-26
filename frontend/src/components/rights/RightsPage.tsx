@@ -52,6 +52,12 @@ const copy = {
   support: [],
 }
 
+// Keep the visible mailbox and email link identical.
+export function SupportEmail() {
+  const address = 'support@chatresume.tech'
+  return <a className="break-all text-sm text-blue-700 underline underline-offset-2" href={`mailto:${address}`}>{address}</a>
+}
+
 // Link to all public pages without requiring an account.
 export function RightsLinks() {
   const index = useLocale() === 'zh' ? 0 : 1
@@ -73,6 +79,10 @@ export function RightsPage({ section }: { section: keyof typeof titles }) {
         'Chat Resume is operated by an independent developer in China, primarily for international users.'}
       {' · '}{POLICY_VERSION}
     </p>
+    {section === 'support' && <p className="mb-5 text-sm">
+      {zh ? '可填写下方表单，或发送邮件至 ' : 'Use the form below or email us at '}
+      <SupportEmail />
+    </p>}
     {copy[section].map(row => <section key={row[0]} className="mb-6">
       <h2 className="mb-2 text-lg font-semibold">{row[index]}</h2>
       <p className="leading-7 text-slate-700">{row[index + 2]}</p>

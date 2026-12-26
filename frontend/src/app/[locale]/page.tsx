@@ -1,7 +1,7 @@
 'use client'
 // 用于提供 app/[locale]/page.tsx 模块。
 
-import { RightsLinks } from '@/components/rights/RightsPage'
+import { RightsLinks, SupportEmail } from '@/components/rights/RightsPage'
 import { Link } from '@/i18n/navigation'
 import { motion } from 'framer-motion'
 import { useTranslations } from 'next-intl'
@@ -361,7 +361,10 @@ export default function LandingPage() {
       <footer style={{ backgroundColor: '#eef0f3', borderTop: '1px solid rgba(91,97,110,0.12)' }}>
         <div className="max-w-7xl mx-auto px-6 py-10 flex flex-col sm:flex-row items-center justify-between gap-4">
           <Logo size="sm" />
-          <RightsLinks />
+          <div className="text-center">
+            <RightsLinks />
+            <SupportEmail />
+          </div>
           <p className="text-sm" style={{ color: '#9ca3af' }}>
             © 2026 Chat Resume. All rights reserved.
           </p>

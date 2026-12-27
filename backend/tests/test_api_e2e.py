@@ -5824,7 +5824,7 @@ def test_pending_cancellation_locks_checkout_until_provider_closes(client, monke
     assert client.post(endpoint, json={**restore, "restore": False}).status_code == 409
     with _TestingSession() as db:
         row = db.query(BillingSubscription).one()
-        assert row.status == "EXPIRED" and "approval_url" not in row.raw_payload
+        assert row.status == "EXPIRED" and "approval_url" not in (row.raw_payload or {})
         row.status = "ACTIVE"
         db.commit()
     assert client.post(path).status_code == 409

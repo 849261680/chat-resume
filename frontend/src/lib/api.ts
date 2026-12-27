@@ -597,10 +597,10 @@ class BillingAPI {
   }
 
   // The server supplies the product and binds checkout to the signed-in account.
-  static async createCreemSubscription(plan: BillingPlan, locale: string, resume_id?: string) {
+  static async createCreemSubscription(plan: BillingPlan, locale: string, resume_id?: string, restore = false) {
     const response = await apiFetch('/api/billing/creem/subscriptions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code, locale, resume_id }),
+      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code, locale, resume_id, restore }),
     })
     return handleApiResponse<{ approval_url: string }>(response)
   }

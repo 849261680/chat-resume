@@ -286,7 +286,7 @@ test('中文定价页原地续付，切换渠道等待确认，旧订单付款�
   await page.getByRole('button', { name: '立即升级' }).click()
   const dialog = page.getByRole('dialog')
   await expect(page).toHaveURL(/zh\/pricing$/)
-  await dialog.getByText('继续付款').evaluate(button => {
+  await dialog.getByRole('button', { name: '继续付款', exact: true }).evaluate(button => {
     const pay = button as HTMLButtonElement
     pay.click()
     pay.click()
@@ -295,10 +295,15 @@ test('中文定价页原地续付，切换渠道等待确认，旧订单付款�
   await page.goto('/zh/pricing')
   await page.getByRole('button', { name: '立即升级' }).click()
   await dialog.getByText('切换支付方式').click()
-  await dialog.getByText('确认取消订单').click()
-  await expect(dialog.getByText(/等待原付款链接失效/)).toBeVisible()
+  expect(cancelled).toBe(false)
+  await expect(dialog.getByText(/原付款链接失效后/)).toBeVisible()
   await expect(dialog.getByText('使用 PayPal 支付')).toHaveCount(0)
-  await expect(dialog.getByText('继续付款')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '继续付款', exact: true })).toBeEnabled()
+  await dialog.getByText('暂不升级').click()
+  await expect(dialog).toHaveCount(0)
+  expect(orders).toBe(1)
+  await page.getByRole('button', { name: '立即升级' }).click()
+  await expect(dialog.getByText('核对未完成的付款')).toBeEnabled()
   state = 'ACTIVE'
   await dialog.getByText('核对未完成的付款').click()
   await expect(dialog.getByText('订阅生效中')).toBeVisible()
@@ -342,4 +347,42 @@ test('English checkout unlocks payment methods only when PayPal confirms closure
   await page.getByRole('button', { name: 'Upgrade now' }).click()
   await dialog.getByText('Pay by card').click()
   await expect(page).toHaveURL('https://www.creem.io/test/checkout/ch_switched')
+})
+
+test('Creem legacy pause survives reload and restores only the original checkout', async ({ page }) => {
+  await registerUser(page, uniqueEmail('restore'))
+  await page.waitForURL('**/zh/dashboard')
+  const order = { provider: 'creem', subscription_id: 'ch_old', status: 'APPROVAL_PENDING', cancel_requested: true }
+  await page.route('**/api/billing/*/plan', route => route.fulfill({
+    json: { price: '10.00', currency_code: 'USD', interval: 'MONTH' },
+  }))
+  await page.route('**/api/billing/status', route => route.fulfill({ json: order }))
+  await page.route('**/api/billing/creem/subscriptions/ch_old/sync', route => route.fulfill({ json: { ok: true } }))
+  await page.route('**/api/billing/checkout/creem/ch_old/cancel', route => {
+    order.cancel_requested = true
+    return route.fulfill({ json: order })
+  })
+  let attempts = 0
+  const url = 'https://www.creem.io/test/checkout/ch_old'
+  await page.route('**/api/billing/*/subscriptions', route => {
+    attempts++
+    expect(route.request().postDataJSON()).toMatchObject({ restore: true, resume_id: 'ch_old' })
+    if (attempts === 1) return route.fulfill({ status: 409, json: { detail: 'creem_checkout_unavailable' } })
+    return route.fulfill({ json: { approval_url: url } })
+  })
+  await page.route(url, route => route.fulfill({ body: 'Checkout' }))
+  await page.goto('/en/settings?upgrade=1&checkout=plus')
+  const dialog = page.getByRole('dialog')
+  const resume = dialog.getByText('Continue payment')
+  await expect(resume).toBeEnabled()
+  await page.reload()
+  await expect(dialog.getByText('Not now')).toBeVisible()
+  expect(attempts).toBe(0)
+  await resume.click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not verify')
+  await expect(dialog.getByText('Pay with PayPal')).toHaveCount(0)
+  await expect(resume).toBeEnabled()
+  await resume.dblclick()
+  await expect(page).toHaveURL(url)
+  expect(attempts).toBe(2)
 })

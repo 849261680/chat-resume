@@ -41,16 +41,18 @@
   },
   "checkout": {
     "manage": "View pending order",
-    "pending": "You have an unfinished order",
-    "pendingHelp": "Continue your original checkout if you haven’t paid. If you were charged, check the payment status before doing anything else.",
+    "pending": "Payment pending",
+    "verifyFailed": "Could not verify that this checkout is still payable. Check payment status or contact support before trying again.",
+    "pendingHelp": "Already charged? Check your payment before trying again.",
     "resume": "Continue payment",
     "switch": "Switch payment method",
     "cancel": "Cancel order",
     "confirm": "Confirm cancellation",
-    "switchHelp": "Cancel this order before switching. You won’t be able to resume it here. Once the provider confirms the link has expired, you can choose another method. If you paid, go back and check the payment status.",
+    "switchHelp": "The payment provider hasn’t confirmed closure yet. You can switch methods when the original link expires.",
     "cancelHelp": "You won’t be able to resume this order here. Don’t use the old payment link. New orders stay locked until the provider confirms closure. This won’t cancel an active subscription.",
     "wait": "Waiting for the original payment link to expire. Checkout is disabled here. Do not use the old link. We check automatically and unlock payment methods once the provider confirms closure. If charged, check your payment or contact support.",
-    "closed": "The previous order is closed. You can choose a payment method now."
+    "closed": "The previous order is closed. You can choose a payment method now.",
+    "later": "Not now"
   },
   "settings": {
     "title": "Settings",

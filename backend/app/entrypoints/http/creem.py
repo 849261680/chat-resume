@@ -23,6 +23,7 @@ router = APIRouter()
 class Quote(DisplayedPrice):
     """A price confirmation with a fixed set of allowed return locales."""
     locale: Literal["en", "zh"]
+    restore: bool = False
 
 
 @router.get("/plan")
@@ -41,14 +42,24 @@ async def checkout(quote: Quote, current_user: dict = Depends(get_current_user),
         raise HTTPException(409, "price_changed")
     uid = locked_account(db, current_user["id"]).id
     existing = open_subscription(db, uid)
-    check_checkout_intent(existing, quote)
+    if quote.restore:
+        if not quote.resume_id or not existing or existing.provider_subscription_id != quote.resume_id:
+            raise HTTPException(409, "subscription_updated")
+    else:
+        check_checkout_intent(existing, quote)
     if existing:
         data = existing.raw_payload or {}
         if existing.provider != "creem" or existing.status != "APPROVAL_PENDING" or data.get("plan") != plan:
             raise HTTPException(409, "subscription_already_open")
         if data.get("mode") != creem.mode() or data.get("product") != settings.CREEM_PRODUCT_ID:
             raise HTTPException(409, "creem_checkout_mismatch")
-        return {"approval_url": data["approval_url"]}
+        url = await creem.resume_checkout(existing, data)
+        if data.get("cancel_requested"):
+            restored = {**data, "approval_url": url}
+            restored.pop("cancel_requested")
+            existing.raw_payload = restored
+            db.commit()
+        return {"approval_url": url}
 
     reference = uuid4().hex
     result = await creem.new_checkout(reference, quote.locale)

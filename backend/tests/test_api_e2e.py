@@ -5336,6 +5336,37 @@ class TestCreemBilling:
         assert client.post(path + "/subscriptions/ch_1/sync").status_code == 200
         assert client.get("/api/billing/entitlements").json()["plan"] == "free"
 
+        # Pausing must never issue a second checkout, even for legacy rows missing their URL.
+        pause = "/api/billing/checkout/creem/ch_1/cancel"
+        restore = {**quote, "resume_id": "ch_1", "restore": True}
+        assert client.post(pause).status_code == 200
+        endpoint = path + "/subscriptions"
+        assert client.post(endpoint, json={**quote, "restore": True}).status_code == 409
+        assert client.post(endpoint, json={**restore, "resume_id": "ch_other"}).status_code == 409
+        assert client.post(endpoint, json={**restore, "restore": False}).status_code == 409
+        original = checkout.copy()
+        for change in ({"status": "processing"}, {"status": "completed"}, {"status": "expired"},
+                       {"order": {"status": "paid"}}, {"subscription": "sub_1"},
+                       {"request_id": "wrong"}, {"product": "prod_other"}, {"id": "ch_other"},
+                       {"checkout_url": "https://example.com/checkout"}):
+            checkout.update(change)
+            assert client.post(endpoint, json=restore).status_code in (409, 502)
+            assert client.get("/api/billing/status").json()["cancel_requested"]
+            checkout.clear()
+            checkout.update(original)
+        del checkout["checkout_url"]
+        assert client.post(endpoint, json=restore).json()["approval_url"] == original["checkout_url"]
+        assert client.post(pause).status_code == 200
+        with _TestingSession() as db:
+            paused = db.query(BillingSubscription).filter_by(provider_subscription_id="ch_1").one()
+            paused.raw_payload = {k: v for k, v in paused.raw_payload.items() if k != "approval_url"}
+            db.commit()
+        assert client.post(endpoint, json=restore).status_code == 409
+        checkout.update(original)
+        assert client.post(endpoint, json=restore).json()["approval_url"] == original["checkout_url"]
+        assert not client.get("/api/billing/status").json().get("cancel_requested")
+        assert len(created) == 1
+
         def webhook(eid, kind, obj):
             """Sign exact bytes just like a Creem delivery."""
             data = json.dumps({"id": eid, "eventType": kind, "object": obj, "created_at": 1798000000000}).encode()
@@ -5746,7 +5777,7 @@ async def test_paypal_missing_background_review_and_active_failures(client, monk
 
 
 def test_pending_cancellation_locks_checkout_until_provider_closes(client, monkeypatch):
-    """A local cancellation stops resume but cannot release a still-payable checkout."""
+    """Pausing blocks new orders until the original hosted checkout expires."""
     from app.services import creem
 
     _register(client, "cancel-pending@example.org")
@@ -5757,12 +5788,20 @@ def test_pending_cancellation_locks_checkout_until_provider_closes(client, monke
         """Avoid external checkout requests."""
         return quote
 
+    async def expired(path, *, params):
+        """Only an authenticated lookup of the exact original order can unlock it."""
+        assert path == "checkouts" and params == {"checkout_id": "ch_test"}
+        return {"id": "ch_test", "request_id": "ref", "status": "expired"}
+
+    monkeypatch.setattr(creem, "mode", lambda: "test")
+    monkeypatch.setattr(creem, "request", expired)
     monkeypatch.setattr(creem, "plan", plan)
     monkeypatch.setattr("app.entrypoints.http.billing._fetch_public_plan", plan)
     with _TestingSession() as db:
         db.add(BillingSubscription(user_id=db.query(User).one().id, provider="creem",
                                    provider_subscription_id="ch_test", status="APPROVAL_PENDING",
-                                   raw_payload={"plan": quote, "approval_url": "https://creem.io/test"}))
+                                   raw_payload={"plan": quote, "mode": "test", "reference": "ref",
+                                                "approval_url": "https://creem.io/test"}))
         db.commit()
     path = "/api/billing/checkout/creem/ch_test/cancel"
     assert client.post(path.replace("ch_test", "ch_other")).status_code == 404
@@ -5773,15 +5812,19 @@ def test_pending_cancellation_locks_checkout_until_provider_closes(client, monke
     for provider in ("creem", "paypal"):
         url = f"/api/billing/{provider}/subscriptions"
         assert client.post(url, json={**quote, "locale": "zh"}).status_code == 409
+    endpoint = "/api/billing/creem/subscriptions"
+    restore = {**quote, "locale": "zh", "resume_id": "ch_test", "restore": True}
+    _register(client, "other-buyer@example.org")
+    _login(client, "other-buyer@example.org")
+    assert client.post(endpoint, json=restore).status_code == 409
+    assert client.post(endpoint + "/ch_test/sync").status_code == 404
+    _login(client, "cancel-pending@example.org")
+    assert client.post(endpoint + "/ch_test/sync").status_code == 200
+    assert client.post(endpoint, json=restore).status_code == 409
+    assert client.post(endpoint, json={**restore, "restore": False}).status_code == 409
     with _TestingSession() as db:
         row = db.query(BillingSubscription).one()
-        row.status = "EXPIRED"
-        db.commit()
-    assert client.post("/api/billing/creem/subscriptions", json={
-        **quote, "locale": "zh", "resume_id": "ch_test",
-    }).status_code == 409
-    with _TestingSession() as db:
-        row = db.query(BillingSubscription).one()
+        assert row.status == "EXPIRED" and "approval_url" not in (row.raw_payload or {})
         row.status = "ACTIVE"
         db.commit()
     assert client.post(path).status_code == 409

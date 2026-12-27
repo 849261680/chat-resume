@@ -27,7 +27,7 @@ LINES = [
 
 
 PLAIN = {
-    "personal_info": {"name": "林小禾", "email": "lin@example.org"},
+    "personal_info": {"name": "林小禾", "email": "lin@example.org", "phone": None},
     "projects": [{"name": "月桥报表", "description": "自动生成运营报表"}],
 }
 PLAIN_TEXT = "林小禾 lin@example.org\n项目经历\n月桥报表 自动生成运营报表"

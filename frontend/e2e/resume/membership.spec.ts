@@ -303,6 +303,7 @@ test('中文定价页原地续付，切换渠道等待确认，旧订单付款�
   await expect(dialog).toHaveCount(0)
   expect(orders).toBe(1)
   await page.getByRole('button', { name: '立即升级' }).click()
+  await expect(dialog.getByText('核对未完成的付款')).toBeEnabled()
   state = 'ACTIVE'
   await dialog.getByText('核对未完成的付款').click()
   await expect(dialog.getByText('订阅生效中')).toBeVisible()

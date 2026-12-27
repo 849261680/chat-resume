@@ -5,6 +5,8 @@ import { RightsLinks } from '@/components/rights/RightsPage'
 import { Link, useRouter } from '@/i18n/navigation'
 import Logo from '@/components/ui/Logo'
 import { useAuth } from '@/lib/auth'
+import { useState } from 'react'
+import CheckoutDialog from '@/components/ui/CheckoutDialog'
 import PlanCards from '@/components/ui/PlanCards'
 import { useEntitlements, usePrice } from '@/hooks/useEntitlements'
 import LocaleSwitcher from '@/components/i18n/LocaleSwitcher'
@@ -14,14 +16,18 @@ import { useTranslations } from 'next-intl'
 export default function PricingPage() {
   const router = useRouter()
   const { user, isLoading: authLoading } = useAuth()
-  const { plan: currentPlan, failed, retry } = useEntitlements()
-  const { plan: quote, priceFailed, reloadPrice } = usePrice()
+  const [checkout, setCheckout] = useState(false)
+  const membership = useEntitlements(checkout)
+  const { plan: currentPlan, failed, retry } = membership
+  const prices = usePrice()
+  const { plan: quote, priceFailed, reloadPrice } = prices
   const t = useTranslations('dashboard')
   const common = useTranslations('common')
 
   // Confirmation is always shown before opening the payment provider.
   const handleChoosePlus = () => {
-    if (quote) router.push(user ? '/settings?upgrade=1&checkout=plus' : '/login?next=/pricing')
+    if (!user) router.push('/login?next=/pricing')
+    else setCheckout(true)
   }
 
   return (
@@ -72,6 +78,10 @@ export default function PricingPage() {
             freeLabel={user ? t('pricing.free') : common('nav.register')}
           />
         </section>
+        {checkout && user && (
+          <CheckoutDialog key={user.id} membership={membership} prices={prices} email={user.email}
+            onClose={() => setCheckout(false)} />
+        )}
         <RightsLinks />
       </main>
     </div>

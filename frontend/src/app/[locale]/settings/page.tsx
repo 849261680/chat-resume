@@ -1,7 +1,7 @@
 'use client'
 // 用于提供 app/[locale]/settings/page.tsx 模块。
 
-import SupportForm from '@/components/rights/SupportForm'
+import CheckoutDialog from '@/components/ui/CheckoutDialog'
 import DeleteAccount from '@/components/rights/DeleteAccount'
 import { RightsLinks } from '@/components/rights/RightsPage'
 import { useState, useEffect } from 'react'
@@ -15,16 +15,9 @@ import {
 import toast from 'react-hot-toast'
 import PlanCards from '@/components/ui/PlanCards'
 import { useEntitlements, usePrice } from '@/hooks/useEntitlements'
-import { billingApi, type BillingPlan } from '@/lib/api'
+import { billingApi } from '@/lib/api'
 import { apiFetch, handleApiResponse } from '@/lib/httpClient'
-import { useLocale, useTranslations } from 'next-intl'
-
-// 用于格式化结账金额。
-function formatCheckoutAmount(plan: BillingPlan | null): string {
-  if (!plan) return '—'
-  if (plan.currency_code === 'USD') return `US$${plan.price}`
-  return `${plan.price} ${plan.currency_code}`
-}
+import { useTranslations } from 'next-intl'
 
 // 设置页，Coinbase 风格
 export default function SettingsPage() {
@@ -50,14 +43,15 @@ function AccountSettings({ user }: { user: User }) {
   const [isLoading, setIsLoading] = useState(false)
   const [isPasswordSaving, setIsPasswordSaving] = useState(false)
   const [isBillingLoading, setIsBillingLoading] = useState(false)
-  const { plan: currentPlan, provider, subscriptionStatus, subscriptionId, entitlements, failed, syncFailed, retry } = useEntitlements(true)
-  const locale = useLocale()
-  const { plan: quote, paypal, creem, priceFailed, reloadPrice } = usePrice()
-  const review = subscriptionStatus === 'PAYPAL_REVIEW'
-  const pending = review || subscriptionStatus === 'APPROVAL_PENDING'
+  const membership = useEntitlements(true)
+  const { plan: currentPlan, provider, subscriptionStatus, subscriptionId, entitlements, failed, syncFailed, retry } = membership
+  const prices = usePrice()
+  const { plan: quote, priceFailed, reloadPrice } = prices
+  const pending = subscriptionStatus === 'PAYPAL_REVIEW' || subscriptionStatus === 'APPROVAL_PENDING'
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
   const [openedFromUpgradeLink, setOpenedFromUpgradeLink] = useState(false)
+  const showingCheckout = isPlanPickerOpen && planPickerStep === 'checkout'
   const [fullName, setFullName] = useState(user.full_name || '')
   const [passwordSettings, setPasswordSettings] = useState({
     currentPassword: '',
@@ -69,19 +63,13 @@ function AccountSettings({ user }: { user: User }) {
   const auth = useTranslations('auth')
 
   useEffect(() => {
-    if (pending) {
-      setIsPlanPickerOpen(false)
-      if (new URLSearchParams(window.location.search).has('upgrade')) router.replace('/settings')
-      return
-    }
-    if (subscriptionStatus === 'REFUNDED') return
-    if (currentPlan && new URLSearchParams(window.location.search).get('upgrade') === '1') {
-      setOpenedFromUpgradeLink(true)
-      const plus = new URLSearchParams(window.location.search).get('checkout') === 'plus'
-      setPlanPickerStep(plus && currentPlan === 'free' ? 'checkout' : 'plans')
-      setIsPlanPickerOpen(true)
-    }
-  }, [currentPlan, subscriptionStatus, pending, router])
+    const query = new URLSearchParams(window.location.search)
+    if (openedFromUpgradeLink || query.get('upgrade') !== '1') return
+    if (!currentPlan && !failed && query.get('checkout') !== 'plus') return
+    setOpenedFromUpgradeLink(true)
+    setPlanPickerStep(pending || query.get('checkout') === 'plus' ? 'checkout' : 'plans')
+    setIsPlanPickerOpen(true)
+  }, [currentPlan, pending, failed])
 
   // 取消会立即终止权益，确认后再提交并重新读取账户。
   const cancelSubscription = async () => {
@@ -167,27 +155,6 @@ function AccountSettings({ user }: { user: User }) {
     }
   }
 
-  const blocked = syncFailed || isBillingLoading || currentPlan !== 'free'
-  // Use the selected provider's verified quote, never an amount from the return URL.
-  const startCheckout = async (method: 'paypal' | 'creem') => {
-    const selected = method === 'creem' ? creem : paypal
-    if (!selected || blocked) return
-    setIsBillingLoading(true)
-    try {
-      const checkout = method === 'creem'
-        ? await billingApi.createCreemSubscription(selected, locale)
-        : await billingApi.createPayPalSubscription(selected)
-      window.location.href = checkout.approval_url
-    } catch (error) {
-      reloadPrice()
-      retry()
-      toast.error(t('checkoutRetry'))
-    } finally {
-      setIsBillingLoading(false)
-    }
-  }
-
-  const checkoutAmount = formatCheckoutAmount(quote)
   const canChangePassword = user.has_password !== false
 
   return (
@@ -229,21 +196,10 @@ function AccountSettings({ user }: { user: User }) {
               </p>
             )}
             {syncFailed && <p role="alert">{t('syncFailed')} <Link href="/support" className="underline">{t('supportPayment')}</Link></p>}
-            {pending && <button onClick={retry} className="text-blue-700 underline">{t('checkPending')}</button>}
-            {subscriptionStatus && t.has('settings.subscription.' + subscriptionStatus) && (
+            {!showingCheckout && subscriptionStatus && t.has('settings.subscription.' + subscriptionStatus) && (
               <p className="mt-1 text-sm text-gray-600">{t('settings.subscription.' + subscriptionStatus)}</p>
             )}
           </div>
-          {pending && subscriptionId && (
-            <div className="w-full min-w-0 space-y-2 text-sm text-gray-700">
-              <p>{t(review ? 'settings.reviewHelp' : 'settings.pendingHelp')}</p>
-              <p className="break-all">{t('settings.checkoutReference', { id: subscriptionId })}</p>
-              <details>
-                <summary className="cursor-pointer text-blue-700 underline">{t('supportPayment')}</summary>
-                <SupportForm refund={false} initialMessage={t('settings.pendingRequest', { id: subscriptionId })} />
-              </details>
-            </div>
-          )}
           {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
           <div className="flex flex-wrap gap-4">
             {subscriptionId && !pending && ['APPROVED', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
@@ -252,10 +208,10 @@ function AccountSettings({ user }: { user: User }) {
                 {t('settings.cancelSubscription')}
               </button>
             )}
-            {pending && <Link href="/resumes" className="text-blue-700 underline">{t('settings.leaveCheckout')}</Link>}
-            {pending && !review && provider && <button disabled={!(provider === 'paypal' ? paypal : creem) || blocked}
-              onClick={() => startCheckout(provider)}
-              className="text-blue-700 underline disabled:opacity-50">{t(provider === 'paypal' ? 'settings.resumePayPal' : 'settings.resumeCheckout')}</button>}
+            {pending && !showingCheckout && <button className="rounded-full bg-blue-700 px-5 py-3 font-semibold text-white"
+              onClick={() => { setPlanPickerStep('checkout'); setIsPlanPickerOpen(true) }}>
+              {t('checkout.manage')}
+            </button>}
             {!pending && !['REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
               <button type="button" className="text-blue-700" onClick={() => setIsPlanPickerOpen(true)}>
                 {t('settings.choosePlan')}
@@ -375,9 +331,11 @@ function AccountSettings({ user }: { user: User }) {
         <RightsLinks />
       </main>
 
-      {isPlanPickerOpen && (
+      {showingCheckout && (
+        <CheckoutDialog membership={membership} prices={prices} email={user.email} onClose={closePlanPicker} />
+      )}
+      {isPlanPickerOpen && planPickerStep === 'plans' && (
         <div className="fixed inset-0 z-50 overflow-y-auto px-5 pb-6 pt-16" style={{ backgroundColor: '#ffffff' }}>
-          {planPickerStep === 'plans' ? (
             <div className="mx-auto max-w-7xl">
               <div className="flex items-start justify-between gap-6">
                 <div>
@@ -409,101 +367,6 @@ function AccountSettings({ user }: { user: User }) {
                 freeLabel={t('pricing.free')}
               />
             </div>
-          ) : (
-            <div className="mx-auto max-w-5xl">
-              <div className="mb-8 flex items-center justify-between gap-6">
-                <button
-                  type="button"
-                  onClick={() => setPlanPickerStep('plans')}
-                  className="flex items-center gap-3 text-sm font-semibold transition-colors"
-                  style={{ color: '#0a0b0d' }}
-                >
-                  <ArrowLeftIcon className="h-5 w-5" />
-                  {t('settings.backToPlans')}
-                </button>
-                <button
-                  type="button"
-                  onClick={closePlanPicker}
-                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
-                  style={{ color: '#5b616e' }}
-                  onMouseEnter={e => (e.currentTarget.style.backgroundColor = '#eef0f3')}
-                  onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
-                  aria-label={common('actions.close')}
-                >
-                  <XMarkIcon className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div
-                className="grid overflow-hidden lg:grid-cols-[0.9fr_1.1fr]"
-                style={{ border: '1px solid rgba(91,97,110,0.2)', borderRadius: '24px', backgroundColor: '#ffffff' }}
-              >
-                <aside className="p-8 lg:p-10" style={{ backgroundColor: '#0a0b0d', color: '#ffffff' }}>
-                  <p className="text-sm font-semibold" style={{ color: 'rgba(255,255,255,0.68)', lineHeight: '1.5' }}>
-                    Chat Resume Plus
-                  </p>
-                  <h2 className="mt-3 text-[52px] font-semibold" style={{ lineHeight: '1.00' }}>
-                    {t('settings.confirmSubscription')}
-                  </h2>
-                  <p className="mt-5 text-base" style={{ color: 'rgba(255,255,255,0.72)', lineHeight: '1.5' }}>
-                    {t('settings.checkoutDescription')}
-                    {entitlements?.monthly_ai && <span className="mt-2 block">
-                      {t('settings.afterUpgrade', { count: Math.max(0, 200 - entitlements.monthly_ai.used) })}
-                    </span>}
-                  </p>
-
-                  <div className="my-8 h-px" style={{ backgroundColor: 'rgba(255,255,255,0.18)' }} />
-
-                  <div className="space-y-4 text-base">
-                    <div className="flex items-center justify-between gap-6">
-                      <span style={{ color: 'rgba(255,255,255,0.72)' }}>{t('settings.subtotal')}</span>
-                      <span className="font-semibold">{checkoutAmount}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-6 text-lg font-semibold">
-                      <span>{t(creem ? 'settings.taxNote' : 'settings.total')}</span>
-                      {!creem && <span>{checkoutAmount}</span>}
-                    </div>
-                  </div>
-                </aside>
-
-                <main className="p-8 lg:p-10">
-                  <section>
-                    <h3 className="text-[32px] font-semibold" style={{ color: '#0a0b0d', lineHeight: '1.13' }}>
-                      {t('settings.contact')}
-                    </h3>
-                    <div className="mt-5 rounded-2xl border px-5 py-4" style={{ borderColor: 'rgba(91,97,110,0.2)', backgroundColor: '#ffffff' }}>
-                      <p className="text-sm font-semibold" style={{ color: '#5b616e' }}>{auth('fields.email')}</p>
-                      <p className="mt-1 truncate text-base" style={{ color: '#0a0b0d' }}>{user.email}</p>
-                    </div>
-                  </section>
-
-                  <section className="mt-8">
-                    <h3 className="text-[32px] font-semibold" style={{ color: '#0a0b0d', lineHeight: '1.13' }}>
-                      {t('settings.paymentMethod')}
-                    </h3>
-                    {creem && (
-                      <div className="mt-5 rounded-2xl border border-blue-200 bg-blue-50 p-5">
-                        <p className="font-semibold">{t('settings.cardTitle')}</p>
-                        <p className="mt-1 text-sm text-gray-600">{t('settings.cardDescription')}</p>
-                        <button type="button" onClick={() => startCheckout('creem')} disabled={blocked}
-                          className="mt-4 w-full rounded-full bg-blue-700 px-5 py-4 font-semibold text-white hover:bg-blue-800 disabled:opacity-50">
-                          {isBillingLoading ? t('settings.paypalRedirecting') : t('settings.cardPay')}
-                        </button>
-                      </div>
-                    )}
-                    {(!creem || paypal) && (
-                      <button type="button" onClick={() => startCheckout('paypal')} disabled={!paypal || blocked}
-                        className={`mt-5 w-full rounded-full border border-blue-700 px-5 py-4 font-semibold disabled:opacity-50 ${creem ? 'text-blue-700 hover:bg-blue-50' : 'bg-blue-700 text-white hover:bg-blue-800'}`}>
-                        {isBillingLoading ? t('settings.paypalRedirecting') : t('settings.paypalPay')}
-                      </button>
-                    )}
-                    {priceFailed && <button type="button" className="mt-4 text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
-                  </section>
-                  <RightsLinks />
-                </main>
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>

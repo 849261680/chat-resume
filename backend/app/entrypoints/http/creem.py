@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from app.entrypoints.http.billing import DisplayedPrice, open_subscription
+from app.entrypoints.http.billing import DisplayedPrice, check_checkout_intent, open_subscription
 from app.entrypoints.http.deps import get_current_user
 from app.infra.config import settings
 from app.infra.database import get_db
@@ -41,6 +41,7 @@ async def checkout(quote: Quote, current_user: dict = Depends(get_current_user),
         raise HTTPException(409, "price_changed")
     uid = locked_account(db, current_user["id"]).id
     existing = open_subscription(db, uid)
+    check_checkout_intent(existing, quote)
     if existing:
         data = existing.raw_payload or {}
         if existing.provider != "creem" or existing.status != "APPROVAL_PENDING" or data.get("plan") != plan:

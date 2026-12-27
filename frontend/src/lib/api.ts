@@ -243,6 +243,7 @@ export interface Membership {
 }
 
 interface BillingStatus {
+  cancel_requested?: boolean
   provider: 'paypal' | 'creem' | null
   subscription_id: string | null
   status: string
@@ -596,12 +597,18 @@ class BillingAPI {
   }
 
   // The server supplies the product and binds checkout to the signed-in account.
-  static async createCreemSubscription(plan: BillingPlan, locale: string) {
+  static async createCreemSubscription(plan: BillingPlan, locale: string, resume_id?: string) {
     const response = await apiFetch('/api/billing/creem/subscriptions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code, locale }),
+      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code, locale, resume_id }),
     })
     return handleApiResponse<{ approval_url: string }>(response)
+  }
+
+  // 只撤回待付款订单，绝不调用已生效订阅的取消接口。
+  static async cancelCheckout(provider: 'paypal' | 'creem', id: string) {
+    const path = `/api/billing/checkout/${provider}/${encodeURIComponent(id)}/cancel`
+    return handleApiResponse<BillingStatus>(await apiFetch(path, { method: 'POST' }))
   }
 
   // Refresh or cancel only the subscription returned by the account endpoint.
@@ -621,13 +628,13 @@ class BillingAPI {
   }
 
   // 用于创建paypalsubscription。
-  static async createPayPalSubscription(plan: BillingPlan): Promise<PayPalSubscriptionCheckout> {
+  static async createPayPalSubscription(plan: BillingPlan, resume_id?: string): Promise<PayPalSubscriptionCheckout> {
     const response = await apiFetch('/api/billing/paypal/subscriptions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code }),
+      body: JSON.stringify({ price: plan.price, currency_code: plan.currency_code, resume_id }),
     })
     return handleApiResponse<PayPalSubscriptionCheckout>(response)
   }

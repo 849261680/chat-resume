@@ -6,7 +6,7 @@ import logging
 import time
 import asyncio
 from pydantic import BaseModel
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
@@ -39,6 +39,7 @@ class DisplayedPrice(BaseModel):
     """The amount shown on the confirmation screen."""
     price: str
     currency_code: str
+    resume_id: str | None = None
 
 
 
@@ -71,6 +72,8 @@ def _subscription_status_payload(
         "provider": subscription.provider,
         "subscription_id": subscription.provider_subscription_id,
         "status": effective,
+        **({"cancel_requested": True} if effective == "APPROVAL_PENDING"
+           and (subscription.raw_payload or {}).get("cancel_requested") else {}),
         "is_active": _is_subscription_active(effective),
     }
 
@@ -80,7 +83,7 @@ def _paypal_checkout_payload(
 ) -> dict[str, str] | None:
     """用于处理PayPal连接取出载荷。"""
     payload = subscription.raw_payload
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("cancel_requested"):
         return None
     approval_url = payload.get("approval_url")
     if not isinstance(approval_url, str) or not approval_url.strip():
@@ -161,6 +164,40 @@ def _paypal_subscription_plan_matches(raw_payload: object) -> bool:
     expected_plan_id = settings.PAYPAL_PLAN_ID.strip()
     return isinstance(plan_id, str) and plan_id.strip() == expected_plan_id
 
+@router.post("/checkout/{provider}/{key}/cancel")
+async def cancel_checkout(
+    provider: Literal["paypal", "creem"], key: str,
+    current_user: dict = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Withdraw the local checkout without releasing a potentially payable hosted link."""
+    locked_account(db, current_user["id"])
+    row = db.query(BillingSubscription).filter_by(
+        user_id=current_user["id"], provider=provider, provider_subscription_id=key,
+    ).with_for_update().first()
+    if row is None:
+        raise HTTPException(404, "subscription_not_found")
+    if row.status in _CLOSED:
+        return _subscription_status_payload(db, row)
+    data = dict(row.raw_payload or {})
+    if row.status != "APPROVAL_PENDING" or data.get("lookup_missing_at"):
+        raise HTTPException(409, "subscription_updated")
+    # Hosted checkout APIs do not guarantee immediate revocation. Keep reconciling
+    # payments and prohibit both checkout creation and resume until confirmed closed.
+    data.pop("approval_url", None)
+    data.pop("links", None)
+    row.raw_payload = {**data, "cancel_requested": True}
+    db.commit()
+    return _subscription_status_payload(db, row)
+
+
+def check_checkout_intent(existing: BillingSubscription | None, quote: DisplayedPrice) -> None:
+    """A stale resume click must never start another order."""
+    if quote.resume_id is not None and (not existing or existing.provider_subscription_id != quote.resume_id):
+        raise HTTPException(409, "subscription_updated")
+    if existing and existing.status == "APPROVAL_PENDING" and (existing.raw_payload or {}).get("cancel_requested"):
+        raise HTTPException(409, "checkout_pending")
+
+
 @router.post("/paypal/subscriptions")
 async def create_paypal_subscription(
     quote: DisplayedPrice,
@@ -174,6 +211,7 @@ async def create_paypal_subscription(
     # Serialize new checkout with deletion until the pending agreement is recorded.
     locked_account(db, current_user["id"])
     existing_subscription = open_subscription(db, current_user["id"])
+    check_checkout_intent(existing_subscription, quote)
     if existing_subscription is not None:
         if existing_subscription.provider != "paypal":
             raise HTTPException(409, "subscription_already_open")
@@ -361,7 +399,12 @@ async def sync_paypal_subscription(
         links = data.get("links") or []
         approval = next((link.get("href") for link in links if isinstance(link, dict)
                          and link.get("rel") == "approve"), None)
-        data = {**data, "approval_url": approval}
+        if (subscription.raw_payload or {}).get("cancel_requested"):
+            data = {**data, "cancel_requested": True}
+            data.pop("links", None)
+            data.pop("approval_url", None)
+        else:
+            data = {**data, "approval_url": approval}
     subscription.raw_payload = data
     db.add(subscription)
     db.commit()

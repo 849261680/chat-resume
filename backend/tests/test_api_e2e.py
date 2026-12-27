@@ -1256,6 +1256,15 @@ class TestBilling:
         assert second_resp.json()["approval_url"] == "https://www.paypal.com/new"
         assert FakePayPalBillingService.calls == 1
 
+        # A later PayPal sync cannot restore an approval link withdrawn by the user.
+        assert client.post("/api/billing/checkout/paypal/I-REUSE123/cancel", headers=headers).status_code == 200
+        synced = client.get("/api/billing/paypal/subscriptions/I-REUSE123/sync", headers=headers)
+        assert synced.json()["cancel_requested"] is True
+        blocked = client.post("/api/billing/paypal/subscriptions", headers=headers, json={
+            "price": "10.00", "currency_code": "USD", "resume_id": "I-REUSE123",
+        })
+        assert blocked.status_code == 409 and FakePayPalBillingService.calls == 1
+
     def test_create_paypal_subscription_recovers_from_concurrent_insert(
         self, client, monkeypatch
     ):
@@ -5734,3 +5743,47 @@ async def test_paypal_missing_background_review_and_active_failures(client, monk
     assert attempts.count("I-ACTIVE") == 2
     with _TestingSession() as db:
         assert db.query(BillingSubscription).filter_by(status="ACTIVE").count() == 2
+
+
+def test_pending_cancellation_locks_checkout_until_provider_closes(client, monkeypatch):
+    """A local cancellation stops resume but cannot release a still-payable checkout."""
+    from app.services import creem
+
+    _register(client, "cancel-pending@example.org")
+    _login(client, "cancel-pending@example.org")
+    quote = {"price": "10.00", "currency_code": "USD", "interval": "MONTH"}
+
+    async def plan():
+        """Avoid external checkout requests."""
+        return quote
+
+    monkeypatch.setattr(creem, "plan", plan)
+    monkeypatch.setattr("app.entrypoints.http.billing._fetch_public_plan", plan)
+    with _TestingSession() as db:
+        db.add(BillingSubscription(user_id=db.query(User).one().id, provider="creem",
+                                   provider_subscription_id="ch_test", status="APPROVAL_PENDING",
+                                   raw_payload={"plan": quote, "approval_url": "https://creem.io/test"}))
+        db.commit()
+    path = "/api/billing/checkout/creem/ch_test/cancel"
+    assert client.post(path.replace("ch_test", "ch_other")).status_code == 404
+    for _ in range(2):
+        assert client.post(path).status_code == 200
+    status = client.get("/api/billing/status").json()
+    assert status["status"] == "APPROVAL_PENDING" and status["cancel_requested"]
+    for provider in ("creem", "paypal"):
+        url = f"/api/billing/{provider}/subscriptions"
+        assert client.post(url, json={**quote, "locale": "zh"}).status_code == 409
+    with _TestingSession() as db:
+        row = db.query(BillingSubscription).one()
+        row.status = "EXPIRED"
+        db.commit()
+    assert client.post("/api/billing/creem/subscriptions", json={
+        **quote, "locale": "zh", "resume_id": "ch_test",
+    }).status_code == 409
+    with _TestingSession() as db:
+        row = db.query(BillingSubscription).one()
+        row.status = "ACTIVE"
+        db.commit()
+    assert client.post(path).status_code == 409
+    with _TestingSession() as db:
+        assert db.query(BillingSubscription).one().status == "ACTIVE"

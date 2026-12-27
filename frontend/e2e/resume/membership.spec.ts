@@ -257,3 +257,89 @@ for (const locale of ['zh', 'en']) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
   })
 }
+
+test('中文定价页原地续付，切换渠道等待确认，旧订单付款成功不会重下单', async ({ page }) => {
+  await registerUser(page, uniqueEmail('pending'))
+  await page.waitForURL('**/zh/dashboard')
+  await page.setViewportSize({ width: 375, height: 812 })
+  let state = 'APPROVAL_PENDING'
+  let cancelled = false
+  let orders = 0
+  await page.route('**/api/billing/*/plan', route => route.fulfill({
+    json: { price: '10.00', currency_code: 'USD', interval: 'MONTH' },
+  }))
+  await page.route('**/api/billing/status', route => route.fulfill({ json: {
+    provider: 'creem', subscription_id: 'ch_test', status: state, cancel_requested: cancelled,
+  } }))
+  await page.route('**/api/billing/creem/subscriptions/ch_test/sync', route => route.fulfill({ json: { ok: true } }))
+  await page.route('**/api/billing/checkout/creem/ch_test/cancel', route => {
+    cancelled = true
+    return route.fulfill({ json: { cancel_requested: true } })
+  })
+  await page.route('**/api/billing/*/subscriptions', route => {
+    orders++
+    expect(route.request().postDataJSON().resume_id).toBe('ch_test')
+    return route.fulfill({ json: { approval_url: 'https://www.creem.io/test/checkout/ch_test' } })
+  })
+  await page.route('https://www.creem.io/test/checkout/ch_test', route => route.fulfill({ body: 'Checkout' }))
+  await page.goto('/zh/pricing')
+  await page.getByRole('button', { name: '立即升级' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(page).toHaveURL(/zh\/pricing$/)
+  await dialog.getByText('继续付款').evaluate(button => {
+    const pay = button as HTMLButtonElement
+    pay.click()
+    pay.click()
+  })
+  await page.waitForURL('https://www.creem.io/test/checkout/ch_test')
+  await page.goto('/zh/pricing')
+  await page.getByRole('button', { name: '立即升级' }).click()
+  await dialog.getByText('切换支付方式').click()
+  await dialog.getByText('确认取消订单').click()
+  await expect(dialog.getByText(/等待原付款链接失效/)).toBeVisible()
+  await expect(dialog.getByText('使用 PayPal 支付')).toHaveCount(0)
+  await expect(dialog.getByText('继续付款')).toHaveCount(0)
+  state = 'ACTIVE'
+  await dialog.getByText('核对未完成的付款').click()
+  await expect(dialog.getByText('订阅生效中')).toBeVisible()
+  expect(orders).toBe(1)
+})
+
+test('English checkout unlocks payment methods only when PayPal confirms closure', async ({ page }) => {
+  await registerUser(page, uniqueEmail('switch'))
+  await page.waitForURL('**/zh/dashboard')
+  const order = { provider: 'paypal', subscription_id: 'I-OPEN', status: 'APPROVAL_PENDING', cancel_requested: false }
+  await page.route('**/api/billing/*/plan', route => route.fulfill({
+    json: { price: '10.00', currency_code: 'USD', interval: 'MONTH' },
+  }))
+  await page.route('**/api/billing/status', route => route.fulfill({ json: order }))
+  await page.route('**/api/billing/paypal/subscriptions/I-OPEN/sync', route => route.fulfill({ json: order }))
+  await page.route('**/api/billing/checkout/paypal/I-OPEN/cancel', route => {
+    order.cancel_requested = true
+    return route.fulfill({ json: order })
+  })
+  await page.goto('/en/settings?upgrade=1&checkout=plus')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('Cancel order', { exact: true }).click()
+  await dialog.getByText('Confirm cancellation').click()
+  await expect(dialog.getByText(/Waiting for the original payment link to expire/)).toBeVisible()
+  await expect(dialog.getByText('Pay by card')).toHaveCount(0)
+  await page.reload()
+  await expect(dialog.getByText(/Waiting for the original payment link to expire/)).toBeVisible()
+  await expect(dialog.getByText('Continue payment')).toHaveCount(0)
+  order.status = 'CANCELLED'
+  await dialog.getByText('Check pending payment').click()
+  await expect(dialog.getByText('Pay by card')).toBeEnabled()
+  await expect(dialog.getByText('Pay with PayPal')).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await page.route('**/api/billing/creem/subscriptions', route => {
+    expect(route.request().postDataJSON()).not.toHaveProperty('resume_id')
+    return route.fulfill({ json: { approval_url: 'https://www.creem.io/test/checkout/ch_switched' } })
+  })
+  await page.route('https://www.creem.io/test/checkout/ch_switched', route => route.fulfill({ body: 'Checkout' }))
+  await page.goto('/en/pricing')
+  await page.getByRole('button', { name: 'Upgrade now' }).click()
+  await dialog.getByText('Pay by card').click()
+  await expect(page).toHaveURL('https://www.creem.io/test/checkout/ch_switched')
+})

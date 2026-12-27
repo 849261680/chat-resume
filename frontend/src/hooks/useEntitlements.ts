@@ -28,6 +28,7 @@ async function loadMembership(syncReturn: boolean) {
   return {
     ...membership,
     syncFailed,
+    cancelRequested: status?.cancel_requested,
     subscriptionStatus: status?.status,
     provider: status?.provider,
     subscriptionId: status?.subscription_id,
@@ -39,24 +40,26 @@ export function useEntitlements(syncReturn = false) {
   const { user, isLoading } = useAuth()
   const id = isLoading ? undefined : user?.id
   const [attempt, setAttempt] = useState(0)
-  const [result, setResult] = useState<{ id: number, data: Awaited<ReturnType<typeof loadMembership>> | null }>()
+  const [result, setResult] = useState<{ id: number, attempt: number, syncReturn: boolean, data: Awaited<ReturnType<typeof loadMembership>> | null }>()
   useEffect(() => {
     if (id == null) return
     let current = true
     // Keep the current order and any support draft mounted during background refresh.
     loadMembership(syncReturn)
-      .then(data => { if (current) setResult({ id, data }) })
-      .catch(() => { if (current) setResult({ id, data: null }) })
+      .then(data => { if (current) setResult({ id, attempt, syncReturn, data }) })
+      .catch(() => { if (current) setResult({ id, attempt, syncReturn, data: null }) })
     return () => { current = false }
   }, [id, syncReturn, attempt])
   const data = result?.id === id ? result?.data : undefined
   // Recheck a hosted checkout while settings are open, without starting another order.
   useEffect(() => {
-    if (!syncReturn || data?.provider !== 'creem' || data.subscriptionStatus !== 'APPROVAL_PENDING') return
+    if (!syncReturn || data?.subscriptionStatus !== 'APPROVAL_PENDING') return
     const timer = window.setTimeout(() => setAttempt(value => value + 1), 60000)
     return () => window.clearTimeout(timer)
   }, [data, syncReturn])
   return {
+    refreshing: result?.attempt !== attempt || result?.syncReturn !== syncReturn || result?.id !== id,
+    cancelRequested: data?.cancelRequested,
     syncFailed: data?.syncFailed,
     plan: data?.plan,
     provider: data?.provider,

@@ -108,6 +108,7 @@ def open_subscription(
             BillingSubscription.status.notin_(_CLOSED),
         )
         .order_by(BillingSubscription.id.desc())
+        .with_for_update()
         .first()
     )
 
@@ -181,9 +182,9 @@ async def cancel_checkout(
     data = dict(row.raw_payload or {})
     if row.status != "APPROVAL_PENDING" or data.get("lookup_missing_at"):
         raise HTTPException(409, "subscription_updated")
-    # Hosted checkout APIs do not guarantee immediate revocation. Keep reconciling
-    # payments and prohibit both checkout creation and resume until confirmed closed.
-    data.pop("approval_url", None)
+    # Creem may omit checkout_url on retrieval. Keep it private until explicit, verified resume.
+    if provider != "creem":
+        data.pop("approval_url", None)
     data.pop("links", None)
     row.raw_payload = {**data, "cancel_requested": True}
     db.commit()

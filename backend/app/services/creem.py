@@ -57,18 +57,29 @@ async def plan() -> dict[str, str]:
     return {"price": f"{cents // 100}.{cents % 100:02}", "currency_code": "USD", "interval": "MONTH"}
 
 
-async def new_checkout(reference: str, locale: str) -> dict:
-    """Bind the hosted session to a random reference rather than a client-provided user ID."""
+def checkout_url(value: object) -> str:
+    """Allow only Creem-hosted redirects for both new and resumed checkouts."""
     from urllib.parse import urlsplit
 
+    if not isinstance(value, str) or not value:
+        raise HTTPException(409, "creem_checkout_unavailable")
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        raise HTTPException(502, "creem_invalid_checkout") from None
+    if url.scheme != "https" or url.netloc not in {"creem.io", "www.creem.io", "checkout.creem.io"}:
+        raise HTTPException(502, "creem_invalid_checkout")
+    return value
+
+
+async def new_checkout(reference: str, locale: str) -> dict:
+    """Bind the hosted session to a random reference rather than a client-provided user ID."""
     result = await request("checkouts", body={
         "product_id": settings.CREEM_PRODUCT_ID, "request_id": reference,
         "metadata": {"referenceId": reference},
         "success_url": f"{settings.FRONTEND_URL.rstrip('/')}/{locale}/settings?billing=creem",
     })
-    url = urlsplit(result.get("checkout_url") or "")
-    if url.scheme != "https" or url.netloc not in {"creem.io", "www.creem.io", "checkout.creem.io"}:
-        raise HTTPException(502, "creem_invalid_checkout")
+    checkout_url(result.get("checkout_url"))
     if identifier(result.get("product")) != settings.CREEM_PRODUCT_ID or result.get("request_id") != reference:
         raise HTTPException(502, "creem_checkout_mismatch")
     return result
@@ -139,12 +150,32 @@ def payment_status(data: dict, transaction: dict, previous: dict) -> str:
     return "ACTIVE"
 
 
-async def checkout_subscription(row: BillingSubscription, data: dict) -> str | None:
-    """Verify the actual hosted checkout before linking a provider subscription to this account."""
+async def retrieve_checkout(row: BillingSubscription, data: dict) -> dict:
+    """Bind a fresh provider response to this account's original checkout."""
     key = row.provider_subscription_id
     result = await request("checkouts", params={"checkout_id": key})
-    if result.get("id") != key or result.get("request_id") != data["reference"]:
+    if result.get("id") != key or result.get("request_id") != data.get("reference") or not data.get("reference"):
         raise HTTPException(502, "creem_checkout_mismatch")
+    return result
+
+
+async def resume_checkout(row: BillingSubscription, data: dict) -> str:
+    """Never recreate a paused order or return a link while payment is in flight."""
+    result = await retrieve_checkout(row, data)
+    if identifier(result.get("product")) != data["product"]:
+        raise HTTPException(502, "creem_checkout_mismatch")
+    order = result.get("order")
+    if result.get("status") != "pending" or result.get("subscription") is not None:
+        raise HTTPException(409, "subscription_updated")
+    if order is not None and (not isinstance(order, dict) or order.get("status") != "pending"
+                              or order.get("amount_paid") or order.get("transaction")):
+        raise HTTPException(409, "creem_checkout_unavailable")
+    return checkout_url(result.get("checkout_url") or data.get("approval_url"))
+
+
+async def checkout_subscription(row: BillingSubscription, data: dict) -> str | None:
+    """Verify the actual hosted checkout before linking a provider subscription to this account."""
+    result = await retrieve_checkout(row, data)
     if result.get("status") == "expired":
         row.status = "EXPIRED"
         data.pop("approval_url", None)

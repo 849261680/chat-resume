@@ -32,6 +32,8 @@ export default function CheckoutDialog({ membership, prices, email, onClose }: P
   const intent = confirmation?.id === subscriptionId ? confirmation?.action : null
   const review = status === 'PAYPAL_REVIEW'
   const pending = status === 'APPROVAL_PENDING' || review
+  const cardPending = pending && provider === 'creem'
+  const paused = cardPending && cancelRequested
   const available = status === 'FREE' || status === 'EXPIRED' || status === 'CANCELLED'
   const blocked = busy || refreshing || membership.syncFailed || membership.plan !== 'free'
   const { plan, paypal, creem, priceFailed, reloadPrice } = prices
@@ -57,7 +59,7 @@ export default function CheckoutDialog({ membership, prices, email, onClose }: P
 
   // 只允许用户主动继续当前订单，或在旧订单确认失效后选择新渠道。
   async function act(action: Method | 'cancel') {
-    if (blocked || lock.current || review || (pending && cancelRequested)) return
+    if (blocked || lock.current || review || (pending && cancelRequested && !paused)) return
     if (pending && (!subscriptionId || !provider || (action !== 'cancel' && action !== provider))) return
     let redirecting = false
     lock.current = true
@@ -65,7 +67,7 @@ export default function CheckoutDialog({ membership, prices, email, onClose }: P
     setError(false)
     try {
       if (action === 'cancel') {
-        if (!pending || !provider || !subscriptionId || !intent) return
+        if (!pending || provider !== 'paypal' || !subscriptionId || intent !== 'cancel') return
         await billingApi.cancelCheckout(provider, subscriptionId)
         retry()
         return
@@ -74,7 +76,7 @@ export default function CheckoutDialog({ membership, prices, email, onClose }: P
       if (!quote || (!available && !pending)) return
       const resumeId = pending ? subscriptionId! : undefined
       const checkout = action === 'creem'
-        ? await billingApi.createCreemSubscription(quote, locale, resumeId)
+        ? await billingApi.createCreemSubscription(quote, locale, resumeId, paused)
         : await billingApi.createPayPalSubscription(quote, resumeId)
       window.location.assign(checkout.approval_url)
       redirecting = true
@@ -97,24 +99,34 @@ export default function CheckoutDialog({ membership, prices, email, onClose }: P
       {!pending && <Link className="text-blue-700 underline" href="/support">{t('supportPayment')}</Link>}
     </p>
     if (review) return <p>{t('settings.reviewHelp')}</p>
-    if (pending && cancelRequested) return <p role="status">{t('checkout.wait')}</p>
-    if (pending && intent) return (
+    if (pending && cancelRequested && !paused) return <p role="status">{t('checkout.wait')}</p>
+    if (pending && intent === 'cancel' && provider === 'paypal') return (
       <>
-        <p>{t(intent === 'switch' ? 'checkout.switchHelp' : 'checkout.cancelHelp')}</p>
+        <p>{t('checkout.cancelHelp')}</p>
         <button className={primary} disabled={blocked} onClick={() => act('cancel')}>{t('checkout.confirm')}</button>
         <button className={secondary} disabled={busy} onClick={() => setConfirmation(null)}>{t('settings.back')}</button>
       </>
     )
     if (pending && provider && subscriptionId) return (
       <>
-        <p>{t('checkout.pendingHelp')}</p>
+        {intent === 'switch' && <p role="status" className="rounded-xl bg-blue-50 p-3 text-sm text-blue-950">
+          {refreshing ? common('actions.loading') : t('checkout.switchHelp')}
+        </p>}
         <button className={primary} disabled={blocked || !currentQuote}
           onClick={() => act(provider)}>{busy ? t('settings.paypalRedirecting') : t('checkout.resume')}</button>
-        {(provider === 'creem' ? paypal : creem) && (
-          <button className={secondary} disabled={blocked} onClick={() => setConfirmation({ id: subscriptionId, action: 'switch' })}>{t('checkout.switch')}</button>
+        {(cardPending ? paypal : creem) && (
+          <button className={secondary} disabled={blocked} onClick={() => {
+            setConfirmation({ id: subscriptionId, action: 'switch' })
+            setError(false)
+            retry()
+          }}>{t('checkout.switch')}</button>
         )}
-        <button className="w-full py-2 font-medium text-red-700" disabled={blocked}
-          onClick={() => setConfirmation({ id: subscriptionId, action: 'cancel' })}>{t('checkout.cancel')}</button>
+        <button className="w-full py-2 font-medium text-gray-600" disabled={busy} onClick={onClose}>
+          {t('checkout.later')}
+        </button>
+        {provider === 'paypal' && <button className="w-full text-sm text-red-700" disabled={blocked}
+          onClick={() => setConfirmation({ id: subscriptionId, action: 'cancel' })}>{t('checkout.cancel')}</button>}
+        <p className="border-t pt-3 text-center text-sm text-gray-600">{t('checkout.pendingHelp')}</p>
       </>
     )
     if (!available || membership.plan === 'plus') return (
@@ -155,10 +167,10 @@ export default function CheckoutDialog({ membership, prices, email, onClose }: P
       </div>
       <div className="space-y-3 leading-6" aria-busy={busy || refreshing}>
         {paymentOptions()}
-        {error && <p role="alert" className="text-red-700">{t('checkoutRetry')}</p>}
-        {!review && !cancelRequested && (priceFailed || (pending && !currentQuote && plan)) && <button className="text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
+        {error && <p role="alert" className="text-red-700">{t(cardPending ? 'checkout.verifyFailed' : 'checkoutRetry')}</p>}
+        {!review && (!cancelRequested || paused) && (priceFailed || (pending && !currentQuote && plan)) && <button className="text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
         {(pending || membership.failed || membership.syncFailed) && <button disabled={busy || refreshing}
-          className="w-full py-2 text-sm font-semibold text-blue-700 disabled:opacity-50"
+          className="block w-full text-sm font-semibold text-blue-700 disabled:opacity-50"
           onClick={() => { setError(false); retry() }}>{t('checkPending')}</button>}
       </div>
       {pending && subscriptionId && <details className="mt-4 border-t pt-4 text-sm">

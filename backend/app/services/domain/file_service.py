@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 
-import pdfplumber
+from pdfminer.high_level import extract_text
 from docx import Document
 from docx.document import Document as WordDocument
 from docx.table import Table, _Cell
@@ -73,16 +73,10 @@ class FileService:
     def extract_text_from_pdf(self, file_path: str) -> str:
         """从PDF提取文本"""
         try:
-            text = ""
-            with pdfplumber.open(file_path) as pdf:
-                for page in pdf.pages:
-                    page_text = page.extract_text()
-                    if page_text:
-                        text += page_text.translate(_PDF_RADICALS) + "\n"
-            return text.strip()
+            return extract_text(file_path).translate(_PDF_RADICALS).replace("\x0c", "\n").strip()
         except Exception as e:
             raise ServiceValidationError(
-                f"Failed to extract text from PDF: {str(e)}"
+                "Failed to extract text from PDF"
             ) from e
 
     def extract_text_from_docx(self, file_path: str) -> str:

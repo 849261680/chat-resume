@@ -79,7 +79,7 @@ export function RightsPage({ section }: { section: keyof typeof titles }) {
         'Chat Resume is operated by an independent developer in China, primarily for international users.'}
       {' · '}{POLICY_VERSION}
     </p>
-    {section === 'support' && <p className="mb-5 text-sm">
+    {(section === 'support' || section === 'refund') && <p className="mb-5 text-sm">
       {zh ? '可填写下方表单，或发送邮件至 ' : 'Use the form below or email us at '}
       <SupportEmail />
     </p>}

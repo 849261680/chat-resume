@@ -5,4 +5,4 @@ nixPkgs = ["python3", "postgresql_16.dev", "gcc"]
 cmds = ["python -m venv --copies /opt/venv", ". /opt/venv/bin/activate && pip install -r requirements.txt", ". /opt/venv/bin/activate && playwright install --with-deps chromium"]
 
 [start]
-cmd = "cd /app && export PYTHONPATH=/app:${PYTHONPATH:-} && /opt/venv/bin/alembic upgrade head && exec /opt/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}"
+cmd = "cd /app && export PYTHONPATH=/app:${PYTHONPATH:-} && /opt/venv/bin/alembic upgrade head && exec /opt/venv/bin/uvicorn app.main:app --no-access-log --host 0.0.0.0 --port ${PORT:-8080}"

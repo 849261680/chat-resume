@@ -23,8 +23,11 @@ export default function SupportForm({ refund, initialMessage = '' }: { refund: b
       })
       if (response.status === 429) return setStatus(zh ? '提交过于频繁，请稍后重试。' : 'Too many requests. Please try later.')
       if (!response.ok) throw new Error()
+      const { sent, ticket_id } = await response.json()
+      if (sent !== true) throw new Error()
       form.reset()
-      setStatus(zh ? '申请已提交，请留意邮箱。' : 'Request submitted. Watch your email for a reply.')
+      const receipt = ticket_id ? (zh ? ' 请保存申请编号 ' : ' Save your reference ') + ticket_id : ''
+      setStatus((zh ? '申请已提交，请留意邮箱。' : 'Request submitted. Watch your email for a reply.') + receipt)
     } catch {
       setStatus(zh ? '未能确认提交，请稍后重试。' : 'Could not confirm submission. Please try again later.')
     } finally {

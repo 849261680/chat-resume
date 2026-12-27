@@ -16,7 +16,7 @@ class ExportRequest(BaseModel):
     """用于校验导出请求参数。"""
 
     locale: Literal["en", "zh"] = "zh"
-    format: str  # pdf, docx, html
+    format: Literal["pdf", "docx", "html"]
     template: Optional[str] = "default"
     layout_config: Optional[dict[str, Any]] = None
 

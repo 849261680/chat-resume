@@ -180,15 +180,9 @@ packaging==26.1
 passlib==1.7.4
     # via chat-resume-backend
 pdfminer-six==20251230
-    # via pdfplumber
-pdfplumber==0.11.9
     # via chat-resume-backend
 pi-agent-core==0.1.1
     # via chat-resume-backend
-pillow==13.0.0
-    # via
-    #   pdfplumber
-    #   reportlab
 playwright==1.58.0
     # via chat-resume-backend
 preshed==3.0.13
@@ -228,8 +222,6 @@ pyjwt==2.15.1
     # via
     #   chat-resume-backend
     #   mcp
-pypdfium2==5.7.0
-    # via pdfplumber
 python-dateutil==2.9.0.post0
     # via volcengine-python-sdk
 python-docx==1.1.0
@@ -253,8 +245,6 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-reportlab==4.0.7
-    # via chat-resume-backend
 requests==2.33.1
     # via
     #   braintrust

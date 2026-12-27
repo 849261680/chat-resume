@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { billingApi, type BillingPlan } from '@/lib/api'
+import { watchQuotes, type Quotes } from '@/lib/planQuotes'
 import { useAuth } from '@/lib/auth'
 
 // 设置页每次打开均主动同步待确认订阅，随后重新读取实际权益。
@@ -70,22 +71,15 @@ export function useEntitlements(syncReturn = false) {
 
 // A failed provider must not prevent checkout with the other provider.
 export function usePrice() {
-  const [quotes, setQuotes] = useState<{ paypal: BillingPlan | null, creem: BillingPlan | null }>()
+  const [quotes, setQuotes] = useState<Quotes>({})
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    let active = true
-    setQuotes(undefined)
-    Promise.all([
-      billingApi.getPayPalPlan().catch(() => null),
-      billingApi.getCreemPlan().catch(() => null),
-    ]).then(([paypal, creem]) => {
-      if (active) setQuotes({ paypal, creem })
-    })
-    return () => { active = false }
+    setQuotes({})
+    return watchQuotes({ paypal: billingApi.getPayPalPlan(), creem: billingApi.getCreemPlan() }, setQuotes)
   }, [attempt])
-  const plan = quotes?.creem ?? quotes?.paypal ?? null
-  const paypal = Number(quotes?.paypal?.price) === Number(plan?.price) ? quotes?.paypal : null
-  return { plan, paypal, creem: quotes?.creem, priceFailed: !!quotes && !plan, reloadPrice: () => setAttempt(n => n + 1) }
+  const plan = quotes.creem ?? quotes.paypal ?? null
+  const priceFailed = quotes.paypal === null && quotes.creem === null
+  return { plan, ...quotes, priceFailed, reloadPrice: () => setAttempt(n => n + 1) }
 }
 
 // Share the verified price across plan cards and checkout.

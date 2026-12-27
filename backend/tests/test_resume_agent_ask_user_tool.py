@@ -96,3 +96,13 @@ def test_user_input_request_event_is_public_stream_payload():
     assert payload["event_type"] == "user_input_request"
     assert payload["tool_id"] == "ask_user"
     assert payload["user_input_request"]["question"] == "这个项目是否有量化结果？"
+
+
+def test_duty_question_does_not_bundle_unverified_outcomes():
+    """A candidate should be able to select a duty without also claiming success."""
+    result = ask_user({}, "具体负责过哪一项工作？", ["处理并降低投诉率", "客服培训", "不确定"])
+    assert result["user_input_request"]["options"] == ["客服培训", "不确定"]
+    result = ask_user({}, "What did you do?", ["Handled complaints and increased retention", "Training"])
+    assert result["user_input_request"]["options"] == ["Training"]
+    result = ask_user({}, "实际结果是什么？", ["降低投诉率", "没有变化"])
+    assert result["user_input_request"]["options"] == ["降低投诉率", "没有变化"]

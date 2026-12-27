@@ -1,0 +1,139 @@
+"""Check high-confidence rewriting mistakes before preview and execution."""
+
+import re
+import unicodedata
+from typing import Any
+
+from .shared import find_item
+
+REVIEW_ERRORS = {
+    "numbers": "保留原文数字、量级和单位，不能擅自换算。无法改善时保留原文。",
+    "unsupported": "该经历缺少新增事实的依据。去掉推断，必要时用 ask_user 核实一项关键事实。",
+    "misleading_reason": "理由说成果前置，但量化成果仍在后半句。先写结果，再交代方法，确保理由和实际改动相符。",
+    "no_gain": "这处修改没有实质提升。突出已有的相关成果或保留原文，不要反复换词。",
+}
+
+# Match concepts across languages without treating the job description as evidence.
+_CLAIMS = [
+    r"台账|台帐|ledger",
+    r"流程|workflow|process(?:es)?\b",
+    r"下降|降低|降至|降到|减少|缩短|\b(?:reduc(?:ed|ing)|cut(?:ting)?|decreased|fell)\b",
+    r"提高|提升|增加|增长|\b(?:increased|boosted|grew)\b",
+    r"建议|对策|\brecommend(?:ation)?s?\b",
+    r"a\s*/\s*b|分流实验",
+    r"主导|带领|牵头|\b(?:led|spearheaded|headed)\b",
+    r"索引优化|优化索引|index optimiz",
+    r"kubernetes|\bk8s\b",
+    *(rf"(?<![a-z]){term}(?![a-z])" for term in
+      ("mysql", "redis", "kafka", "python", "sql", "tableau", "excel")),
+]
+_METRIC = re.compile(r"(?<![a-z0-9])\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|万|亿|千|[kmb]\b)?")
+_UNITS = (
+    r"小时|(?<![a-z])(?:hours?|hrs?|h)\b", r"分钟|(?<![a-z])(?:minutes?|mins?)\b", r"毫秒|ms\b",
+    r"\d\s*天|\bdays?\b", r"\d\s*万?元|人民币", r"\$|usd\b",
+)
+_FILLER = re.compile(r"积极|主要|高效|认真|工作$|\b(?:actively|successfully|effectively)\b")
+_UNCERTAIN = re.compile(
+    r"\?|没有|没做|不确定|未曾|并未|不要|假设|例如|岗位要求|职位描述|"
+    r"\b(?:no|not|never|didn't|don't|without|if|example|jd|job description)\b"
+)
+
+
+def _normalize(text: str) -> str:
+    """Normalize width and case for comparisons only."""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _affirmations(text: str) -> str:
+    """Ignore questions, denials and pasted job requirements."""
+    message = re.split(r"【目标岗位|(?:^|\n)(?:jd|job description)\s*:", text)[0]
+    return "\n".join(line for line in message.splitlines() if not _UNCERTAIN.search(line))
+
+
+def _metrics(text: str) -> set[str]:
+    """Keep magnitude and percentage markers while ignoring number grouping."""
+    return {re.sub(r"[\s,]", "", m) for m in _METRIC.findall(text)}
+
+
+def _metric_error(before: str, after: str, user: str) -> str | None:
+    """Check metric loss, additions, unit changes and inverted comparisons."""
+    original, proposed = _metrics(before), _metrics(after)
+    if proposed - original - _metrics(user):
+        return "numbers" if original else "unsupported"
+    if not original:
+        return None
+    removed = original - proposed
+    if removed and removed <= _metrics(user) and re.search(r"改为|更正|改成|correct|replace", user):
+        return None
+    if removed:
+        return "numbers"
+    if any(re.search(unit, before) and not re.search(unit, after) for unit in _UNITS):
+        return "numbers"
+    if len(original) == 2 and re.search(r"\bfrom\b|从", before):
+        first = _METRIC.search(before)
+        changed = _METRIC.search(after)
+        if first and changed and _metrics(first.group()) != _metrics(changed.group()):
+            return "numbers"
+    return None
+
+
+def _cosmetic(before: str, after: str) -> bool:
+    """Ignore punctuation and common verb swaps, preserving meaningful reordering."""
+    left, right = _core(before), _core(after)
+    if left == right:
+        return True
+    verbs = r"^(?:调查|分析|研究|investigated|analyzed|analysed|reduced|cut)"
+    if re.match(verbs, left) and re.match(verbs, right) and re.sub(verbs, "", left) == re.sub(verbs, "", right):
+        return True
+    if not re.match(r"^(?:reduced|cut)\b", before) or not re.match(r"^(?:reduced|cut)\b", after):
+        return False
+    return sorted(re.findall(r"\w+", before)[1:]) == sorted(re.findall(r"\w+", after)[1:])
+
+
+def _core(text: str) -> str:
+    """Compare content independent of cosmetic additions."""
+    words = re.sub(r"[^\w\s]", "", text).strip()
+    return re.sub(r"\s", "", _FILLER.sub("", words))
+
+
+def bullet_target(edit: dict[str, Any]) -> tuple[Any, Any, Any]:
+    """Scope correction feedback to one entry even if bullet IDs repeat."""
+    return edit.get("section"), edit.get("item_id"), edit.get("bullet_id")
+
+
+def _misleading_reason(after: str, reason: str) -> bool:
+    """Flag a claimed metric-first rewrite when the first clause still lacks a figure."""
+    if not re.search(r"前置|放在开头|lead(?:ing)? with (?:the )?(?:result|metric|number)", reason):
+        return False
+    first = _METRIC.search(after)
+    return bool(first and re.search(r"[,;。]|\.\s", after[:first.start()]))
+
+
+def review_bullet(edit: dict[str, Any], context: dict[str, Any]) -> str | None:
+    """Compare the proposed change only with the selected bullet and user evidence."""
+    section, item_id, bullet_id = bullet_target(edit)
+    items, index = find_item(context.get("resume_content") or {}, section, item_id)
+    if items is None or index is None:
+        return None
+    bullets = items[index].get("highlights") or []
+    if not isinstance(bullets, list):
+        return None
+    source = next((b.get("text") for b in bullets if isinstance(b, dict) and str(b.get("id")) == str(bullet_id)), None)
+    if not isinstance(source, str) or not isinstance(edit["text"], str) or source.strip() == edit["text"].strip():
+        return None  # Preserve existing invalid-target and exact duplicate errors.
+    before, after = _normalize(source), _normalize(edit["text"])
+    feedback = context.get("edit_feedback") or ""
+    if context.get("feedback_target") != bullet_target(edit):
+        feedback = ""
+    user = _affirmations(_normalize(f"{context.get('user_message', '')}\n{feedback}"))
+    issue = _metric_error(before, after, user)
+    if issue:
+        return issue
+    if _cosmetic(before, after) and not re.search(r"标点|大小写|格式|punctuation|capitaliz|formatting", user):
+        return "no_gain"
+    if _misleading_reason(after, _normalize(str(edit.get("reason") or ""))):
+        return "misleading_reason"
+    evidence = f"{before}\n{user}"
+    if any(re.search(c, after) and not re.search(c, evidence) for c in _CLAIMS):
+        return "unsupported"
+    return None

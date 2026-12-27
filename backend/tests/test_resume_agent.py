@@ -1059,7 +1059,7 @@ class ResumeAgentPromptContextTests(unittest.TestCase):
                     },
                 }
             },
-            {"resume_content": resume_content},
+            {"resume_content": resume_content, "user_message": "接口错误率下降 20%"},
         )
 
         self.assertTrue(result["result"]["success"])
@@ -1092,7 +1092,7 @@ class ResumeAgentPromptContextTests(unittest.TestCase):
                     },
                 }
             },
-            {"resume_content": resume_content},
+            {"resume_content": resume_content, "user_message": "接口错误率下降 20%"},
         )
 
         self.assertTrue(result["result"]["success"])

@@ -14,4 +14,8 @@ def test_first_analysis_keeps_history_short_and_requests_a_tool():
     assert first.message == "Review my resume"
     assert "before asking" in first.agent_message()
     assert "update_bullet" in first.agent_message()
+    assert "FIRST clause" in first.agent_message()
+    assert "ask_user" in first.agent_message()
+    assert "No questions or tools" in first.agent_message()
+    assert "reason" in first.agent_message()
     assert ordinary.agent_message() == first.message

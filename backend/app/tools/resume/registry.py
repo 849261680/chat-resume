@@ -13,6 +13,7 @@ from typing import Any, cast
 from .add_resume_item_tool import add_resume_item
 from .add_bullet_tool import add_bullet
 from .ask_user_tool import ask_user
+from .bullet_review import REVIEW_ERRORS, review_bullet
 from .job_post_tool import list_job_posts, read_job_post
 from .memory_tool import read_memory, update_memory
 from .remove_bullet_tool import remove_bullet
@@ -88,7 +89,7 @@ _RESUME_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "question": {
                         "type": "string",
                         "description": (
-                            "需要用户回答的具体问题。必须是直接问用户的疑问句，"
+                            "只问一件事，限一句直接问用户的疑问句，不追加举例或其他问题，"
                             "例如“你在 OpenClaw 中具体负责哪部分？”；"
                             "不要写成“我需要了解三个关键信息”这类陈述或任务说明。"
                         ),
@@ -96,7 +97,7 @@ _RESUME_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "options": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "提供给用户点击选择的候选答案，建议 2-4 个",
+                        "description": "2-4 个简短、中性的候选答案，包含不确定的选项，不预填未经证实的成绩或数字",
                     },
                     "category": {
                         "type": "string",
@@ -614,13 +615,13 @@ _RESUME_TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": (
                             "新的完整 bullet 文本。必须与原文有实质差异；"
-                            "不得传入原文，也不得只调整空格、标点或语序。"
+                            "不得传入原文。优先前置已有的相关成果，保留数字和单位。不要做只调整空格、标点或语序却无实质提升的修改。"
                             "只能写当前简历、用户补充或背景档案中可追溯的事实。"
                         ),
                     },
                     "reason": {
                         "type": "string",
-                        "description": "本次修改的简短理由，供前端展示；reason 不能替代 text 修改",
+                        "description": "用一句话指出突出哪项已有证据、为何对求职有帮助，不能只说优化措辞。reason 不能替代 text 修改",
                     },
                 },
                 "required": ["section", "item_id", "bullet_id", "text"],
@@ -950,6 +951,10 @@ def execute_prepared_resume_tool_call(
     error = validate_resume_tool_input(tool_name, normalized_input, context)
     if error is not None:
         return error
+    if tool_name == "update_bullet":
+        issue = review_bullet(normalized_input, context)
+        if issue:
+            return resume_tool_error_result(tool_name, issue, REVIEW_ERRORS[issue], recoverable=True)
     return cast(
         dict[str, Any],
         dispatch_resume_tool_call(

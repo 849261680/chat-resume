@@ -309,3 +309,27 @@ async def test_paypal_billing_service_verifies_webhook_signature():
     assert payload["transmission_id"] == "transmission-id"
     assert payload["transmission_sig"] == "signature"
     assert payload["webhook_event"]["resource"]["id"] == "I-TESTSUB123"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,issue,missing", [
+    (404, "INVALID_RESOURCE_ID", True),
+    (404, "OTHER", False),
+    (500, "INVALID_RESOURCE_ID", False),
+    (403, "INVALID_RESOURCE_ID", False),
+])
+async def test_missing_approval_requires_precise_provider_error(code, issue, missing):
+    """Unrelated upstream errors must still fail the health check."""
+    from app.services.paypal_billing_service import PayPalBillingError, PayPalMissingSubscription
+
+    def reply(request):
+        """Simulate a subscription lookup after authentication."""
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "fixture"})
+        return httpx.Response(code, json={"name": "RESOURCE_NOT_FOUND", "details": [{"issue": issue}]})
+
+    config = PayPalBillingConfig("id", "secret", "P-TEST", "https://api.example.org", "", "")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        with pytest.raises(PayPalBillingError) as failure:
+            await PayPalBillingService(config, http_client=client).get_subscription(subscription_id="I-OLD")
+    assert isinstance(failure.value, PayPalMissingSubscription) is missing

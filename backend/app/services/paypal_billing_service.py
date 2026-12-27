@@ -15,6 +15,26 @@ class PayPalBillingError(Exception):
     """Raised when PayPal returns an unusable response or rejects a request."""
 
 
+class PayPalMissingSubscription(PayPalBillingError):
+    """PayPal cannot locate this ID, which does not prove cancellation."""
+
+
+def _missing_subscription(response: httpx.Response) -> bool:
+    """Only classify the documented resource error from a subscription GET."""
+    if response.status_code != 404:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict) or body.get("name") != "RESOURCE_NOT_FOUND":
+        return False
+    details = body.get("details")
+    return isinstance(details, list) and any(
+        isinstance(item, dict) and item.get("issue") == "INVALID_RESOURCE_ID" for item in details
+    )
+
+
 class PayPalBillingConfigurationError(Exception):
     """Raised when required PayPal settings are missing."""
 
@@ -157,6 +177,8 @@ class PayPalBillingService:
                 f"{self.config.api_base}{self.subscriptions_endpoint}/{subscription_id}",
                 headers={"Authorization": f"Bearer {access_token}"},
             )
+            if _missing_subscription(response):
+                raise PayPalMissingSubscription("paypal_subscription_unavailable")
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise PayPalBillingError("paypal_subscription_fetch_failed") from exc

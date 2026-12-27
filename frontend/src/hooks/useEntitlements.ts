@@ -9,7 +9,7 @@ import { useAuth } from '@/lib/auth'
 async function loadMembership(syncReturn: boolean) {
   let status = syncReturn ? await billingApi.getStatus() : undefined
   let syncFailed = false
-  if (status?.provider === 'paypal' && status.subscription_id && status.status === 'APPROVAL_PENDING') {
+  if (status?.provider === 'paypal' && status.subscription_id && ['APPROVAL_PENDING', 'PAYPAL_REVIEW'].includes(status.status)) {
     try {
       status = await billingApi.syncPayPalSubscription(status.subscription_id)
       if (['EXPIRED', 'CANCELLED'].includes(status.status)) status = await billingApi.getStatus()

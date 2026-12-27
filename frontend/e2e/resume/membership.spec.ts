@@ -221,3 +221,18 @@ test('Creem checkout requires a verified price and a paid return', async ({ page
   await page.getByRole('button', { name: 'Cancel subscription' }).click()
   await expect(page.getByText(/Current plan.*Free/i)).toBeVisible()
 })
+
+test('Unverified PayPal order offers support and recheck without a second checkout', async ({ page }) => {
+  await registerUser(page, uniqueEmail('review'))
+  await page.waitForURL('**/zh/dashboard', { timeout: 30000 })
+  const pending = { provider: 'paypal', subscription_id: 'I-REVIEW', status: 'APPROVAL_PENDING', is_active: false }
+  await page.route('**/api/billing/status', route => route.fulfill({ json: pending }))
+  await page.route('**/api/billing/paypal/subscriptions/I-REVIEW/sync', route =>
+    route.fulfill({ json: { ...pending, status: 'PAYPAL_REVIEW' } }))
+  await page.goto('/en/settings?upgrade=1')
+  await expect(page.getByText('PayPal order needs verification')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Check pending payment' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Resume PayPal checkout|Cancel subscription|Pay with PayPal/ })).toHaveCount(0)
+  await page.locator('summary').filter({ hasText: 'Contact support' }).click()
+  await expect(page.locator('textarea')).toHaveValue(/I-REVIEW/)
+})

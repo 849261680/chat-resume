@@ -1,6 +1,7 @@
 """Recheck open subscriptions even when a customer never returns from checkout."""
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 
 from sqlalchemy.orm import Session
@@ -21,6 +22,10 @@ async def _sync_one(db: Session, row_id: int) -> None:
     if not row or row.status in {"CANCELLED", "EXPIRED"}:
         return
     if row.provider == "paypal":
+        # Limit checks for unresolved PayPal references. Manual sync remains available.
+        missing_at = (row.raw_payload or {}).get("lookup_missing_at")
+        if row.status == "APPROVAL_PENDING" and isinstance(missing_at, int) and time.time() - missing_at < 3600:
+            return
         await sync_paypal_subscription(row.provider_subscription_id, {"id": row.user_id}, db)
     elif row.provider == "creem" and (row.raw_payload or {}).get("mode") == creem.mode():
         before = (row.status, row.provider_subscription_id, row.raw_payload)

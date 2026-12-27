@@ -53,6 +53,8 @@ function AccountSettings({ user }: { user: User }) {
   const { plan: currentPlan, provider, subscriptionStatus, subscriptionId, entitlements, failed, syncFailed, retry } = useEntitlements(true)
   const locale = useLocale()
   const { plan: quote, paypal, creem, priceFailed, reloadPrice } = usePrice()
+  const review = subscriptionStatus === 'PAYPAL_REVIEW'
+  const pending = review || subscriptionStatus === 'APPROVAL_PENDING'
   const [isPlanPickerOpen, setIsPlanPickerOpen] = useState(false)
   const [planPickerStep, setPlanPickerStep] = useState<'plans' | 'checkout'>('plans')
   const [openedFromUpgradeLink, setOpenedFromUpgradeLink] = useState(false)
@@ -68,7 +70,7 @@ function AccountSettings({ user }: { user: User }) {
   const renderedPlans = usePlanCards(quote)
 
   useEffect(() => {
-    if (subscriptionStatus === 'APPROVAL_PENDING') {
+    if (pending) {
       setIsPlanPickerOpen(false)
       if (new URLSearchParams(window.location.search).has('upgrade')) router.replace('/settings')
       return
@@ -80,7 +82,7 @@ function AccountSettings({ user }: { user: User }) {
       setPlanPickerStep(plus && currentPlan === 'free' ? 'checkout' : 'plans')
       setIsPlanPickerOpen(true)
     }
-  }, [currentPlan, subscriptionStatus, router])
+  }, [currentPlan, subscriptionStatus, pending, router])
 
   // 取消会立即终止权益，确认后再提交并重新读取账户。
   const cancelSubscription = async () => {
@@ -166,7 +168,6 @@ function AccountSettings({ user }: { user: User }) {
     }
   }
 
-  const pendingCard = provider === 'creem' && subscriptionStatus === 'APPROVAL_PENDING'
   const blocked = syncFailed || isBillingLoading || currentPlan !== 'free'
   // Use the selected provider's verified quote, never an amount from the return URL.
   const startCheckout = async (method: 'paypal' | 'creem') => {
@@ -229,14 +230,14 @@ function AccountSettings({ user }: { user: User }) {
               </p>
             )}
             {syncFailed && <p role="alert">{t('syncFailed')} <Link href="/support" className="underline">{t('supportPayment')}</Link></p>}
-            {subscriptionStatus === 'APPROVAL_PENDING' && <button onClick={retry} className="text-blue-700 underline">{t('checkPending')}</button>}
+            {pending && <button onClick={retry} className="text-blue-700 underline">{t('checkPending')}</button>}
             {subscriptionStatus && t.has('settings.subscription.' + subscriptionStatus) && (
               <p className="mt-1 text-sm text-gray-600">{t('settings.subscription.' + subscriptionStatus)}</p>
             )}
           </div>
-          {pendingCard && subscriptionId && (
+          {pending && subscriptionId && (
             <div className="w-full min-w-0 space-y-2 text-sm text-gray-700">
-              <p>{t('settings.pendingHelp')}</p>
+              <p>{t(review ? 'settings.reviewHelp' : 'settings.pendingHelp')}</p>
               <p className="break-all">{t('settings.checkoutReference', { id: subscriptionId })}</p>
               <details>
                 <summary className="cursor-pointer text-blue-700 underline">{t('supportPayment')}</summary>
@@ -246,16 +247,17 @@ function AccountSettings({ user }: { user: User }) {
           )}
           {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
           <div className="flex flex-wrap gap-4">
-            {subscriptionId && !pendingCard && ['APPROVAL_PENDING', 'APPROVED', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
+            {subscriptionId && !pending && ['APPROVED', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
               <button type="button" className="text-red-700 disabled:opacity-50"
                 disabled={isBillingLoading} onClick={cancelSubscription}>
                 {t('settings.cancelSubscription')}
               </button>
             )}
-            {pendingCard && <Link href="/resumes" className="text-blue-700 underline">{t('settings.leaveCheckout')}</Link>}
-            {pendingCard && <button disabled={!creem || blocked} onClick={() => startCheckout('creem')}
-              className="text-blue-700 underline disabled:opacity-50">{t('settings.resumeCheckout')}</button>}
-            {!pendingCard && !['REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
+            {pending && <Link href="/resumes" className="text-blue-700 underline">{t('settings.leaveCheckout')}</Link>}
+            {pending && !review && provider && <button disabled={!(provider === 'paypal' ? paypal : creem) || blocked}
+              onClick={() => startCheckout(provider)}
+              className="text-blue-700 underline disabled:opacity-50">{t(provider === 'paypal' ? 'settings.resumePayPal' : 'settings.resumeCheckout')}</button>}
+            {!pending && !['REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
               <button type="button" className="text-blue-700" onClick={() => setIsPlanPickerOpen(true)}>
                 {t('settings.choosePlan')}
               </button>

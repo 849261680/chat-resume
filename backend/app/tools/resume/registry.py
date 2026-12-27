@@ -954,7 +954,7 @@ def execute_prepared_resume_tool_call(
     if tool_name == "update_bullet":
         issue = review_bullet(normalized_input, context)
         if issue:
-            return resume_tool_error_result(tool_name, issue, REVIEW_ERRORS[issue], recoverable=True)
+            return resume_tool_error_result(tool_name, issue, REVIEW_ERRORS[issue], recoverable=issue != "declined")
     return cast(
         dict[str, Any],
         dispatch_resume_tool_call(

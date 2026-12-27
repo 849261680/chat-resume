@@ -140,6 +140,7 @@ class ResumeAgentLoop:
         model_name: str,
     ) -> None:
         """用于显式执行 Claude Code 风格的 ReAct 循环。"""
+        state["locale"] = context.get("locale", "zh")
         messages = [*pi_context.messages, *prompts]
         iteration_limit = (
             max(1, agent.max_iterations)
@@ -372,7 +373,7 @@ class ResumeAgentLoop:
         if tool_call.name not in _PLANNING_TOOL_NAMES:
             return
         del text_deltas
-        deltas = [cls.planning_text_for_tool(tool_call.name)]
+        deltas = [cls.planning_text_for_tool(state.get("locale", "zh"))]
         state["planning_visibility_published"] = True
         if state["first_token_latency_ms"] is None:
             state["first_token_latency_ms"] = round(
@@ -390,12 +391,11 @@ class ResumeAgentLoop:
             )
 
     @staticmethod
-    def planning_text_for_tool(tool_name: str) -> str:
-        """用于在模型没有先输出计划时生成最小可见计划。"""
-        return (
-            f"我会先调用 {tool_name} 做一次保守修改，"
-            "只处理你这次请求相关的简历内容。\n"
-        )
+    def planning_text_for_tool(locale: str) -> str:
+        """Show a localized plan without exposing internal tool identifiers."""
+        if locale == "en":
+            return "I'll prepare the requested edit for your review.\n"
+        return "我会根据你的要求准备修改建议，供你确认。\n"
 
     async def publish_model_stream_error(
         self,

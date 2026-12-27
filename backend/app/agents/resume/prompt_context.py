@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from app.schemas.resume import dump_resume_content_for_agent
+from app.tools.resume.bullet_review import has_late_result
 
 
 def strip_redundant_fields(resume_content: dict[str, Any]) -> dict[str, Any]:
@@ -44,6 +45,17 @@ def build_module_visibility(
     return "\n".join(lines)
 
 
+def _late_results(resume: dict[str, Any]) -> str:
+    """Identify original bullets whose first quantified change follows the opening clause."""
+    entries = [item for key in ("work_experience", "projects", "open_source") for item in resume.get(key) or []]
+    return "\n".join(
+        f"{item['id']}/{bullet['id']}：量化变化未前置"
+        for item in entries if isinstance(item, dict) and item.get("id")
+        for bullet in item.get("highlights") or [] if isinstance(bullet, dict) and bullet.get("id")
+        if has_late_result(str(bullet.get("text") or ""))
+    )
+
+
 def build_resume_prompt_context(context: dict[str, Any]) -> dict[str, Any]:
     """用于构造简历 Agent 渲染系统提示词所需的变量。"""
     resume_content = context["resume_content"]
@@ -64,6 +76,7 @@ def build_resume_prompt_context(context: dict[str, Any]) -> dict[str, Any]:
         "target_title": str(job_application.get("target_title", "") or ""),
         "target_company": str(job_application.get("target_company", "") or ""),
         "jd_text": str(job_application.get("jd_text", "") or ""),
+        "late_results": _late_results(prompt_resume),
         "resume_json": json.dumps(
             prompt_resume,
             ensure_ascii=False,

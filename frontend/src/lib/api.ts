@@ -1,3 +1,4 @@
+import { validMonthlyPlan } from './planQuotes'
 import type { ResumeContent } from '@/types/resume'
 import type { ResumeLayoutConfig } from './resumeLayoutConfig'
 import { apiFetch, fetchWithTimeout, handleApiResponse } from './httpClient'
@@ -584,7 +585,7 @@ class BillingAPI {
   static async getCreemPlan(): Promise<BillingPlan | null> {
     const response = await apiFetch('/api/billing/creem/plan')
     const plan = await handleApiResponse<BillingPlan | { enabled: false }>(response)
-    if ('enabled' in plan || plan.interval !== 'MONTH' || plan.currency_code !== 'USD' || !(Number(plan.price) > 0)) return null
+    if ('enabled' in plan || !validMonthlyPlan(plan)) return null
     return plan
   }
 
@@ -607,7 +608,7 @@ class BillingAPI {
   static async getPayPalPlan(): Promise<BillingPlan> {
     const response = await apiFetch('/api/billing/paypal/plan')
     const plan = await handleApiResponse<BillingPlan>(response)
-    if (plan.interval !== 'MONTH' || plan.currency_code !== 'USD' || !(Number(plan.price) > 0)) {
+    if (!validMonthlyPlan(plan)) {
       throw new Error('invalid_price')
     }
     return plan

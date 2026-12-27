@@ -104,7 +104,7 @@ def _format_jd_ocr_error(exc: Exception) -> str:
         or "AI服务请求失败: 403" in message
     ):
         return _JD_OCR_PROVIDER_REJECTION_DETAIL
-    return f"JD 图片识别失败: {message}"
+    return "JD 图片识别失败，请稍后重试"
 
 
 def _is_jd_ocr_provider_rejection(exc: Exception) -> bool:
@@ -240,7 +240,7 @@ async def process_resume_upload_job(job_id: str) -> None:
             total_elapsed_ms,
         )
     except Exception as exc:
-        logger.exception(
+        logger.error(
             "resume_upload.job.failed",
             extra={
                 "job_id": job_id,
@@ -319,9 +319,9 @@ async def upload_resume(
         db.add(job)
         db.commit()
         logger.info(
-            "resume_upload.job.created job_id=%s user_id=%s extension=%s total_ms=%.2f",
+            "resume_upload.job.created job_id=%s size=%s extension=%s total_ms=%.2f",
             job.id,
-            current_user["id"],
+            len(file_content),
             file_extension,
             (perf_counter() - request_started_at) * 1000,
         )
@@ -348,7 +348,7 @@ async def upload_resume(
     except Exception as e:
         if file_path:
             file_service.delete_file(file_path)
-        logger.exception(
+        logger.error(
             "resume_upload.failed",
             extra={
                 "extension": file_extension,
@@ -364,7 +364,7 @@ async def upload_resume(
         elif "解析" in str(e) or "parsing" in str(e).lower():
             detail = "简历解析失败，请检查文件格式"
         else:
-            detail = f"简历处理失败: {str(e)}"
+            detail = "简历处理失败，请稍后重试"
 
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail
@@ -426,7 +426,7 @@ async def upload_jd_image_for_ocr(
         if _is_jd_ocr_provider_rejection(exc):
             logger.warning("JD OCR provider rejected all configured vision models")
         else:
-            logger.exception("JD OCR failed")
+            logger.error("JD OCR failed")
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=_format_jd_ocr_error(exc),

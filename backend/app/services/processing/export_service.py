@@ -6,7 +6,6 @@
 """
 
 import json
-import logging
 import os
 import re
 import uuid
@@ -15,19 +14,13 @@ from html import escape
 from typing import Any, Dict
 from urllib.parse import quote
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from docx import Document
 
 from app.infra.config import settings
 from app.infra.security import create_download_token
 from app.services.processing.resume_print_payload import build_resume_print_payload
 
-logger = logging.getLogger(__name__)
-MAX_FRONTEND_PRINT_URL_CHARS = 8000
 
 
 @dataclass(frozen=True)
@@ -60,9 +53,11 @@ class ExportService:
     ) -> ExportArtifact:
         """用于导出简历并返回可下载文件产物。"""
 
-        self.export_dir = os.path.join(settings.UPLOAD_DIR, "exports", str(user_id))
-        os.makedirs(self.export_dir, exist_ok=True)
-        filepath = await self._render_resume_file(
+        identifier = uuid.uuid4().hex
+        renderer = ExportService("en" if self.locale_query else "zh")
+        renderer.export_dir = os.path.join(renderer.export_dir, str(user_id), identifier)
+        os.makedirs(renderer.export_dir, mode=0o700)
+        filepath = await renderer._render_resume_file(
             resume_content=resume_content,
             export_format=export_format,
             template=template,
@@ -70,7 +65,7 @@ class ExportService:
         )
         return ExportArtifact(
             filepath=filepath,
-            download_url=self.get_file_url(filepath=filepath, user_id=user_id),
+            download_url=self.get_file_url(filepath=f"{identifier}.{export_format}", user_id=user_id),
             filename=os.path.basename(filepath),
             format=export_format,
         )
@@ -107,44 +102,13 @@ class ExportService:
             template,
             layout_config,
         )
-        print_url = self._build_frontend_print_url(encoded_payload)
-        storage_key: str | None = None
-        storage_payload: str | None = None
-        if len(print_url) > MAX_FRONTEND_PRINT_URL_CHARS:
-            storage_key = f"resume-print-{uuid.uuid4().hex}"
-            storage_payload = encoded_payload
-            print_url = self._build_frontend_storage_print_url(storage_key)
-            logger.info(
-                "pdf_export.frontend_print_storage_payload",
-                extra={
-                    "template": template,
-                    "print_url_length": len(print_url),
-                    "max_print_url_length": MAX_FRONTEND_PRINT_URL_CHARS,
-                },
-            )
-
-        try:
-            if storage_key and storage_payload:
-                await self._render_pdf_with_playwright(
-                    print_url,
-                    filepath,
-                    storage_key=storage_key,
-                    storage_payload=storage_payload,
-                )
-            else:
-                await self._render_pdf_with_playwright(print_url, filepath)
-        except PlaywrightTimeoutError:
-            logger.exception(
-                "pdf_export.frontend_print_timeout",
-                extra={
-                    "template": template,
-                    "print_url_length": len(print_url),
-                    "content_bytes": len(
-                        json.dumps(resume_content, ensure_ascii=False).encode("utf-8")
-                    ),
-                },
-            )
-            raise
+        storage_key = f"resume-print-{uuid.uuid4().hex}"
+        await self._render_pdf_with_playwright(
+            self._build_frontend_storage_print_url(storage_key),
+            filepath,
+            storage_key=storage_key,
+            storage_payload=encoded_payload,
+        )
         return filepath
 
     def export_to_docx(
@@ -156,105 +120,40 @@ class ExportService:
         filename = self._build_resume_export_filename(resume_content, "docx")
         filepath = os.path.join(self.export_dir, filename)
 
-        doc = SimpleDocTemplate(filepath, pagesize=A4)
-        story = []
-        styles = getSampleStyleSheet()
-        title_style = ParagraphStyle(
-            "CustomTitle",
-            parent=styles["Heading1"],
-            fontSize=18,
-            textColor=colors.black,
-            spaceAfter=12,
-            alignment=1,
+        doc = Document()
+        doc.add_heading(self._read_candidate_name(resume_content), 0)
+        info = resume_content.get("personal_info") or {}
+        contacts = self._join_parts([info.get(key) for key in (
+            "email", "phone", "address", "github", "linkedin", "website"
+        )])
+        summary = resume_content.get("summary") or info.get("summary")
+        for text in (self._read_target_title(resume_content), contacts, summary):
+            if text:
+                doc.add_paragraph(str(text))
+        sections = (
+            ("education", "Education", "教育经历", ("school", "major", "degree")),
+            ("work_experience", "Experience", "工作经历", ("company", "position")),
+            ("projects", "Projects", "项目经历", ("name", "role")),
+            ("open_source", "Open source", "开源项目", ("name", "role")),
         )
-        heading_style = ParagraphStyle(
-            "CustomHeading",
-            parent=styles["Heading2"],
-            fontSize=14,
-            textColor=colors.HexColor("#1d4ed8"),
-            spaceAfter=6,
-            spaceBefore=12,
-        )
-        normal_style = styles["Normal"]
-
-        personal_info = resume_content.get("personal_info", {})
-        if personal_info.get("name"):
-            story.append(Paragraph(escape(str(personal_info["name"])), title_style))
-            story.append(Spacer(1, 12))
-
-        contact_info = self._build_contact_texts(personal_info)
-        if contact_info:
-            story.append(Paragraph(" | ".join(contact_info), normal_style))
-            story.append(Spacer(1, 12))
-
-        education = resume_content.get("education", [])
-        if education:
-            story.append(Paragraph("教育背景", heading_style))
-            for edu in education:
-                edu_text = self._join_parts(
-                    [
-                        edu.get("school", ""),
-                        edu.get("degree", ""),
-                        edu.get("major", ""),
-                        edu.get("duration", ""),
-                    ]
-                )
-                if edu_text:
-                    story.append(Paragraph(escape(edu_text), normal_style))
-                for highlight in self._build_highlight_texts(edu.get("highlights", [])):
-                    story.append(Paragraph(escape(highlight), normal_style))
-            story.append(Spacer(1, 12))
-
-        work_experience = resume_content.get("work_experience", [])
-        if work_experience:
-            story.append(Paragraph("工作经验", heading_style))
-            for work in work_experience:
-                work_text = self._join_parts(
-                    [
-                        work.get("company", ""),
-                        work.get("position", ""),
-                        work.get("duration", ""),
-                    ]
-                )
-                if work_text:
-                    story.append(Paragraph(escape(work_text), normal_style))
-                description = str(
-                    work.get("summary", "") or work.get("description", "")
-                ).strip()
-                if description:
-                    story.append(Paragraph(escape(description), normal_style))
-                for highlight in self._build_highlight_texts(
-                    work.get("highlights", [])
-                ):
-                    story.append(Paragraph(escape(highlight), normal_style))
-                story.append(Spacer(1, 6))
-            story.append(Spacer(1, 12))
-
-        skills = self._build_skill_texts(resume_content.get("skills", []))
+        for key, en, zh, fields in sections:
+            rows = [row for row in resume_content.get(key) or [] if isinstance(row, dict)]
+            if rows:
+                doc.add_heading(en if self.locale_query else zh, 1)
+            for row in rows:
+                doc.add_heading(self._join_parts([row.get(k) for k in (*fields, "duration")]), 2)
+                doc.add_paragraph(self._word_details(row))
+        skills = self._build_skill_texts(resume_content.get("skills") or [])
         if skills:
-            story.append(Paragraph("技能专长", heading_style))
-            story.append(
-                Paragraph(" | ".join(escape(item) for item in skills), normal_style)
-            )
-            story.append(Spacer(1, 12))
-
-        self._append_project_story_section(
-            story,
-            "项目经验",
-            resume_content.get("projects", []),
-            heading_style,
-            normal_style,
-        )
-        self._append_project_story_section(
-            story,
-            "开源经验",
-            resume_content.get("open_source", []),
-            heading_style,
-            normal_style,
-        )
-
-        doc.build(story)
+            doc.add_heading("Skills" if self.locale_query else "专业技能", 1)
+            doc.add_paragraph("\n".join(skills))
+        doc.save(filepath)
         return filepath
+
+    def _word_details(self, row: dict[str, Any]) -> str:
+        """Keep descriptions and highlight text editable in Word."""
+        points = self._build_highlight_texts(row.get("highlights") or row.get("achievements") or [])
+        return "\n".join(filter(None, [self._project_description(row), *points]))
 
     def export_to_html(
         self, resume_content: Dict[str, Any], template: str = "default"
@@ -285,6 +184,7 @@ class ExportService:
                 page = await browser.new_page(viewport={"width": 1280, "height": 1810})
                 if storage_key and storage_payload:
                     await page.add_init_script(
+                        f"if (window === window.top && location.origin === new URL({json.dumps(print_url)}).origin) "
                         "window.sessionStorage.setItem("
                         f"{json.dumps(storage_key)},"
                         f"{json.dumps(storage_payload)}"
@@ -323,11 +223,6 @@ class ExportService:
             template=template,
             layout_config=layout_config,
         )
-
-    def _build_frontend_print_url(self, encoded_payload: str) -> str:
-        """构建携带小载荷的前端打印页地址。"""
-
-        return f"{settings.FRONTEND_URL.rstrip('/')}/resume/print?data={quote(encoded_payload)}{self.locale_query}"
 
     def _build_frontend_storage_print_url(self, storage_key: str) -> str:
         """构建通过浏览器存储读取大载荷的前端打印页地址。"""
@@ -500,32 +395,6 @@ class ExportService:
 </body>
 </html>
 """
-
-    def _append_project_story_section(
-        self,
-        story: list[Any],
-        title: str,
-        projects: list[Any],
-        heading_style: Any,
-        normal_style: Any,
-    ) -> None:
-        """向 ReportLab 文档追加项目类区块。"""
-
-        if not projects:
-            return
-        story.append(Paragraph(title, heading_style))
-        for project in projects:
-            project_name = str(project.get("name", "")).strip()
-            if project_name:
-                story.append(Paragraph(escape(project_name), normal_style))
-            description = self._project_description(project)
-            if description:
-                story.append(Paragraph(escape(description), normal_style))
-            for highlight in self._build_highlight_texts(
-                project.get("highlights", []) or project.get("achievements", [])
-            ):
-                story.append(Paragraph(escape(highlight), normal_style))
-            story.append(Spacer(1, 6))
 
     def _wrap_section(self, title: str, content: str) -> str:
         """包装导出区块。"""

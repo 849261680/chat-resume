@@ -67,11 +67,8 @@ def _sample_resume_content() -> dict:
     }
 
 
-def _decode_print_payload(print_url: str) -> dict:
-    """用于把打印页 URL 里的 base64 载荷还原成可断言的字典。"""
-    parsed = urlparse(print_url)
-    query = parse_qs(parsed.query)
-    encoded = unquote(query["data"][0])
+def _decode_print_payload(encoded: str) -> dict:
+    """Decode the browser-only payload without placing it in a URL."""
     raw = base64.urlsafe_b64decode(encoded.encode("utf-8")).decode("utf-8")
     return json.loads(raw)
 
@@ -83,7 +80,7 @@ def test_export_to_pdf_uses_frontend_print_page(tmp_path, monkeypatch):
     export_service = ExportService()
     captured: dict[str, str] = {}
 
-    async def _capture_print_url(self, print_url: str, filepath: str) -> None:
+    async def _capture_print_url(self, print_url: str, filepath: str, **storage) -> None:
         """用于捕获传给 Playwright 的打印页 URL，避免真实启动浏览器。"""
         del self
         captured["print_url"] = print_url
@@ -108,8 +105,8 @@ def test_export_to_pdf_uses_frontend_print_page(tmp_path, monkeypatch):
     assert parsed.scheme == "https"
     assert parsed.netloc == "frontend.example.com"
     assert parsed.path == "/resume/print"
-    assert "data" in query
-    assert query["data"][0]
+    assert "data" not in query
+    assert query["payloadKey"][0]
 
 
 def test_export_to_pdf_names_file_from_candidate_name_and_target_title(
@@ -122,7 +119,7 @@ def test_export_to_pdf_names_file_from_candidate_name_and_target_title(
     resume_content = _sample_resume_content()
     resume_content["job_application"] = {"target_title": "后端工程师"}
 
-    async def _write_pdf(self, print_url: str, filepath: str) -> None:
+    async def _write_pdf(self, print_url: str, filepath: str, **storage) -> None:
         """用于写入假 PDF 文件，避免测试启动浏览器。"""
         del self, print_url
         Path(filepath).write_bytes(b"%PDF-test")
@@ -149,7 +146,7 @@ def test_export_resume_artifact_wraps_rendered_file_and_download_url(
         lambda filename, user_id: f"expires=123&user_id={user_id}&signature=signed",
     )
 
-    async def _write_pdf(self, print_url: str, filepath: str) -> None:
+    async def _write_pdf(self, print_url: str, filepath: str, **storage) -> None:
         """用于写入假 PDF 文件，避免测试启动浏览器。"""
         del self, print_url
         Path(filepath).write_bytes(b"%PDF-test")
@@ -168,13 +165,13 @@ def test_export_resume_artifact_wraps_rendered_file_and_download_url(
 
     assert artifact.filename == "张三-后端工程师.pdf"
     assert artifact.format == "pdf"
-    assert Path(artifact.filepath).parent == tmp_path / "exports" / "42"
+    assert Path(artifact.filepath).parent.parent == tmp_path / "exports" / "42"
     assert Path(artifact.filepath).exists()
-    assert unquote(urlparse(artifact.download_url).path).endswith("/张三-后端工程师.pdf")
+    assert "张三" not in unquote(artifact.download_url)
 
 
-def test_build_frontend_print_url_preserves_template_and_chinese_payload(monkeypatch):
-    """用于验证打印页 URL 会完整携带模板名和中文简历内容。"""
+def test_print_payload_preserves_template_and_chinese_payload(monkeypatch):
+    """用于验证打印数据会完整携带模板名和中文简历内容。"""
     monkeypatch.setattr(settings, "FRONTEND_URL", "https://frontend.example.com")
     export_service = ExportService()
 
@@ -182,13 +179,7 @@ def test_build_frontend_print_url_preserves_template_and_chinese_payload(monkeyp
         _sample_resume_content(),
         template="compact",
     )
-    print_url = export_service._build_frontend_print_url(encoded_payload)
-    parsed = urlparse(print_url)
-    payload = _decode_print_payload(print_url)
-
-    assert parsed.scheme == "https"
-    assert parsed.netloc == "frontend.example.com"
-    assert parsed.path == "/resume/print"
+    payload = _decode_print_payload(encoded_payload)
     assert payload["template"] == "compact"
     assert payload["content"]["personal_info"]["name"] == "张三"
     assert (
@@ -197,8 +188,8 @@ def test_build_frontend_print_url_preserves_template_and_chinese_payload(monkeyp
     )
 
 
-def test_build_frontend_print_url_preserves_layout_config(monkeypatch):
-    """用于验证打印页 URL 会携带预览布局配置。"""
+def test_print_payload_preserves_layout_config(monkeypatch):
+    """用于验证打印数据会携带预览布局配置。"""
     monkeypatch.setattr(settings, "FRONTEND_URL", "https://frontend.example.com")
     export_service = ExportService()
     layout_config = {
@@ -214,8 +205,7 @@ def test_build_frontend_print_url_preserves_layout_config(monkeypatch):
         template="emerald",
         layout_config=layout_config,
     )
-    print_url = export_service._build_frontend_print_url(encoded_payload)
-    payload = _decode_print_payload(print_url)
+    payload = _decode_print_payload(encoded_payload)
 
     assert payload["template"] == "emerald"
     assert payload["layout_config"] == layout_config
@@ -499,7 +489,7 @@ def test_export_to_pdf_surfaces_playwright_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
     export_service = ExportService()
 
-    async def _raise_render_error(self, print_url: str, filepath: str) -> None:
+    async def _raise_render_error(self, print_url: str, filepath: str, **storage) -> None:
         """用于模拟 Playwright 启动失败的异常分支。"""
         del self, print_url, filepath
         raise RuntimeError("Executable doesn't exist")
@@ -526,7 +516,7 @@ def test_export_to_pdf_surfaces_print_page_timeout(
     monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
     export_service = ExportService()
 
-    async def _raise_timeout(self, print_url: str, filepath: str) -> None:
+    async def _raise_timeout(self, print_url: str, filepath: str, **storage) -> None:
         """用于模拟前端打印页加载超时。"""
         del self, print_url, filepath
         raise PlaywrightTimeoutError("Timeout 30000ms exceeded")
@@ -587,7 +577,7 @@ def test_export_to_pdf_uses_storage_payload_for_oversized_print_url(
     query = parse_qs(parsed.query)
 
     assert Path(filepath).read_bytes().startswith(b"%PDF")
-    assert len(str(captured["print_url"])) <= export_service_module.MAX_FRONTEND_PRINT_URL_CHARS
+    assert len(str(captured["print_url"])) <= 256
     assert "payloadKey" in query
     assert "data" not in query
     assert query["payloadKey"][0] == captured["storage_key"]
@@ -637,7 +627,66 @@ def test_get_file_url_encodes_chinese_filename_path(tmp_path, monkeypatch):
     assert parsed.path != unquote(parsed.path)
 
 def test_english_print_routes():
-    """Both print transports must preserve preview language."""
+    """Storage transport must preserve preview language."""
     service = ExportService(locale="en")
-    assert "locale=en" in service._build_frontend_print_url("data")
     assert "locale=en" in service._build_frontend_storage_print_url("key")
+
+
+def test_independent_word_exports(tmp_path, monkeypatch):
+    """Each link keeps its own editable Word document."""
+    from docx import Document
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    service = ExportService()
+    items = [asyncio.run(service.export_resume_artifact(
+        resume_content={**_sample_resume_content(), "summary": value},
+        export_format="docx", user_id=42,
+    )) for value in ("first experience", "second experience")]
+    assert items[0].filepath != items[1].filepath
+    for item, value in zip(items, ("first experience", "second experience")):
+        assert value in [p.text for p in Document(item.filepath).paragraphs]
+
+
+def test_cleanup_only_expired_exports(tmp_path):
+    """Retain current files and unrelated uploads."""
+    import os
+    from app.runtime.export_cleanup import clean_exports
+    directory = tmp_path / "exports" / "42" / ("a" * 32)
+    directory.mkdir(parents=True)
+    old = directory / "resume.pdf"
+    old.touch()
+    os.utime(old, (1, 1))
+    recent = directory.parent / "recent.html"
+    recent.touch()
+    (directory.parent / "link").symlink_to(tmp_path)
+    clean_exports(tmp_path)
+    assert not directory.exists()
+    assert recent.exists()
+
+
+def test_same_name_concurrent_pdf(tmp_path, monkeypatch):
+    """Overlap two renders and check that each path contains its own payload."""
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    service = ExportService()
+
+    async def render(self, print_url, filepath, storage_key, storage_payload):
+        """Write a distinguishable marker instead of launching a browser."""
+        await asyncio.sleep(0)
+        payload = _decode_print_payload(storage_payload)
+        Path(filepath).write_text(payload["content"]["work_experience"][0]["summary"])
+
+    async def export(story):
+        """Render resumes with the same human filename."""
+        content = _sample_resume_content()
+        content["work_experience"][0]["summary"] = story
+        return await service.export_resume_artifact(resume_content=content, export_format="pdf", user_id=42)
+
+    async def overlap():
+        """Start both requests on the same service instance."""
+        return await asyncio.gather(export("first"), export("second"))
+
+    monkeypatch.setattr(ExportService, "_render_pdf_with_playwright", render)
+    first, second = asyncio.run(overlap())
+    assert first.filename == second.filename
+    assert first.download_url != second.download_url
+    assert Path(first.filepath).read_text() == "first"
+    assert Path(second.filepath).read_text() == "second"

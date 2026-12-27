@@ -497,11 +497,14 @@ def contact_support(data: SupportRequest, db: Session = Depends(get_db)):
     """Route public requests to a private, fixed inbox without trusting sender identity."""
     if not settings.SUPPORT_INBOX.strip():
         raise HTTPException(503, "delivery_unavailable")
-    limit(db, "support", str(data.email), 3, 3600, 5)
-    limit(db, "support_total", "all", 30, 86400)
-    _deliver_notice(settings.SUPPORT_INBOX, f"Chat Resume / {data.category}",
+    refund = data.category == "refund"
+    bucket = "refund" if refund else "support"
+    limit(db, bucket, str(data.email), 3, 3600, 5)
+    limit(db, bucket + "_total", "all", 10 if refund else 20, 86400)
+    ticket = "CR-" + secrets.token_hex(6).upper()
+    _deliver_notice(settings.SUPPORT_INBOX, f"Chat Resume / {data.category} / {ticket}",
                     f"Unverified contact: {data.email}\nVerify ownership before any action.\n\n{data.message}")
-    return {"sent": True}
+    return {"sent": True, "ticket_id": ticket}
 
 
 @router.post("/deletion-code")

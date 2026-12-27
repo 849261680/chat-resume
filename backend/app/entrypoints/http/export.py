@@ -1,6 +1,8 @@
 """用于提供简历导出和下载入口。"""
 
 import os
+import re
+from pathlib import Path
 from typing import Any, Dict, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -70,15 +72,15 @@ async def export_resume(
             }
         )
 
-    except ValueError as e:
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
+            detail="Invalid export format or content",
         )
-    except Exception as e:
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to export resume: {str(e)}",
+            detail="Failed to export resume",
         )
 
 
@@ -102,9 +104,16 @@ async def download_file(
         )
 
     export_service = ExportService()
-    filepath = os.path.join(export_service.export_dir, str(user_id), filename)
+    root = Path(export_service.export_dir) / str(user_id)
+    filepath = root / filename
+    if re.fullmatch(r"[a-f0-9]{32}\.(pdf|docx|html)", filename):
+        directory = root / filepath.stem
+        files = [] if directory.is_symlink() else list(directory.glob(f"*{filepath.suffix}"))
+        if len(files) != 1:
+            raise HTTPException(404, "File not found")
+        filepath = files[0]
 
-    if not os.path.exists(filepath):
+    if root.is_symlink() or filepath.is_symlink() or not filepath.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="File not found"
         )
@@ -121,4 +130,5 @@ async def download_file(
 
     media_type = media_type_map.get(file_extension, "application/octet-stream")
 
-    return FileResponse(path=filepath, media_type=media_type, filename=filename)
+    return FileResponse(path=filepath, media_type=media_type, filename=filepath.name,
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})

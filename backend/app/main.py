@@ -55,6 +55,8 @@ def _configure_braintrust() -> None:
 
 
 from app.infra.config import settings
+from app.runtime.export_cleanup import clean_exports
+from app.runtime import operations
 
 if not settings.deployed:
     _configure_braintrust()
@@ -332,6 +334,8 @@ async def log_requests(request: Request, call_next):
         request_elapsed_ms = (perf_counter() - request_started_at) * 1000
         metrics = get_request_metrics()
         status_code = response.status_code if response is not None else 500
+        if request.url.path in {"/api/billing/creem/webhook", "/api/billing/paypal/webhook"} and status_code >= 500:
+            operations.report("webhook")
         should_log_request = (
             status_code >= 400 or request_elapsed_ms >= _SLOW_REQUEST_LOG_MS
         )
@@ -425,9 +429,9 @@ async def health_check(response: Response):
     db = SessionLocal()
     try:
         db.execute(text("SELECT 1"))
-        return {"status": "healthy"}
+        return {"status": "healthy", "operational": not settings.deployed or operations.ready()}
     except Exception as e:
-        logger.error(f"Health check failed: {e}")
+        logger.error("Health check failed: %s", type(e).__name__)
         response.status_code = 503
         return {"status": "unhealthy", "detail": "database unavailable"}
     finally:
@@ -456,9 +460,14 @@ async def _sweeper_loop(timeout_seconds: int) -> None:
                 expired = expire_uploads(db)
                 db.commit()
             if expired:
+                operations.report("upload")
                 logger.warning("upload.expired count=%s", expired)
         except Exception:
             logger.exception("upload.expiry.failed")
+        try:
+            await asyncio.to_thread(clean_exports, settings.UPLOAD_DIR)
+        except OSError as exc:
+            logger.warning("exports.cleanup.failed error=%s", type(exc).__name__)
         try:
             count = await sweep_timed_out_sessions(SessionLocal, timeout_seconds)
             if count:

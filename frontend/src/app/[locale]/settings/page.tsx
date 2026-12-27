@@ -530,6 +530,9 @@ function AccountSettings({ user }: { user: User }) {
                   </h2>
                   <p className="mt-5 text-base" style={{ color: 'rgba(255,255,255,0.72)', lineHeight: '1.5' }}>
                     {t('settings.checkoutDescription')}
+                    {entitlements?.monthly_ai && <span className="mt-2 block">
+                      {t('settings.afterUpgrade', { count: Math.max(0, 200 - entitlements.monthly_ai.used) })}
+                    </span>}
                   </p>
 
                   <div className="my-8 h-px" style={{ backgroundColor: 'rgba(255,255,255,0.18)' }} />

@@ -53,8 +53,16 @@ jobs:
           echo "Anonymous resume request returned $anonymous"
           test "$anonymous" = 401
 
-      - name: Verify a public monthly Plus quote without creating a subscription
+      - name: Verify PayPal monthly Plus quote (USD 10)
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           curl -fsS --retry 3 --retry-all-errors --max-time 15 https://www.chatresume.tech/api/billing/paypal/plan |
-            jq -e '.interval == "MONTH" and .currency_code == "USD" and (.price | tonumber > 0) and (keys == ["currency_code","interval","price"])'
+            jq -e '.interval == "MONTH" and .currency_code == "USD" and (.price | tonumber == 10) and (keys == ["currency_code","interval","price"])'
+
+      - name: Verify Creem monthly Plus quote (USD 10)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          curl -fsS --retry 3 --retry-all-errors --max-time 15 https://www.chatresume.tech/api/billing/creem/plan |
+            jq -e '.interval == "MONTH" and .currency_code == "USD" and (.price | tonumber == 10) and (keys == ["currency_code","interval","price"])'

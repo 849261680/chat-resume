@@ -9,6 +9,7 @@ from app.entrypoints.http.billing import sync_paypal_subscription
 from app.infra.config import settings
 from app.models.billing import BillingSubscription
 from app.services import creem
+from app.runtime import operations
 
 logger = logging.getLogger(__name__)
 _BATCH = 20
@@ -52,6 +53,7 @@ async def reconcile_batch(factory: Callable[[], Session], cursor: int) -> int:
             async with asyncio.timeout(25):
                 await _sync_order(factory, row_id)
         except Exception as exc:
+            operations.report("sync")
             logger.warning("billing.reconcile.failed row=%s error=%s", row_id, type(exc).__name__)
     return ids[-1][0] if len(ids) == _BATCH else 0
 
@@ -63,5 +65,6 @@ async def payment_loop(factory: Callable[[], Session]) -> None:
         await asyncio.sleep(30 if cursor else 300)
         try:
             cursor = await reconcile_batch(factory, cursor)
+            operations.scanned()
         except Exception as exc:
             logger.error("billing.reconcile.scan_failed error=%s", type(exc).__name__)

@@ -2276,6 +2276,7 @@ class TestResumeUpload:
         assert resume_body["content"]["personal_info"]["name"] == "测试用户"
         assert resume_body["content"]["job_application"]["target_company"] == "OpenAI"
         assert deleted_paths == [saved_file_path]
+        assert "sample_resume_upload.txt" not in caplog.text
         assert "resume_upload.job.created" in caplog.text
         assert "resume_upload.parse.started model=" in caplog.text
         assert "file_bytes=" not in caplog.text
@@ -5087,7 +5088,9 @@ def test_rights_support(client, monkeypatch):
     monkeypatch.setattr(settings, "SUPPORT_INBOX", "owner@example.com")
     monkeypatch.setattr(password_reset_mailer, "send_text", lambda **kw: sent.append(kw))
     assert client.post(route, json={**data, "to": "fake@example.com"}).status_code == 422
-    assert client.post(route, json=data).status_code == 200
+    result = client.post(route, json=data).json()
+    assert result["ticket_id"].startswith("CR-")
+    assert result["ticket_id"] in sent[0]["subject"]
     assert sent[0]["email"] == "owner@example.com"
     assert data["email"] in sent[0]["text"]
 
@@ -5598,3 +5601,60 @@ async def test_abandoned_worker_cannot_publish_after_cleanup(tmp_path, monkeypat
         assert not db.query(Resume).count()
         assert db.query(ResumeUploadJob).one().status == "failed"
         assert not path.exists()
+
+
+def test_refund_has_reserved_capacity(client, monkeypatch):
+    """An exhausted general support budget cannot block a refund."""
+    from app.infra.config import settings
+    from app.entrypoints.http.auth import password_reset_mailer
+    from app.infra.rate_limit import limit
+    monkeypatch.setattr(settings, "SUPPORT_INBOX", "owner@example.com")
+    monkeypatch.setattr(password_reset_mailer, "send_text", lambda **kwargs: None)
+    with _TestingSession() as db:
+        for _ in range(20):
+            limit(db, "support_total", "all", 20, 86400)
+    data = {"email": "test@example.com", "category": "feedback", "message": "request"}
+    assert client.post("/api/auth/support", json=data).status_code == 429
+    data["category"] = "refund"
+    assert client.post("/api/auth/support", json=data).json()["ticket_id"].startswith("CR-")
+
+
+def test_upgrade_at_month_end(client, monkeypatch):
+    """An upgrade shares current UTC usage, then resets at midnight."""
+    from datetime import datetime, timezone
+    from app.models.billing import BillingUsage
+    from app.services import entitlements as service
+    from unittest.mock import Mock
+    from typing import Any, cast
+    uid = _register(client, "month@example.com").json()["id"]
+    clock = Mock()
+    clock.now.return_value = datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc)
+    monkeypatch.setattr(service, "datetime", clock)
+    with _TestingSession() as db:
+        db.add_all([BillingUsage(user_id=uid, feature="monthly_ai", created_at=clock.now()) for _ in range(10)])
+        db.commit()
+        assert cast(dict[str, Any], service.get_entitlements(db, uid)["entitlements"])["monthly_ai"]["remaining"] == 0
+        monkeypatch.setattr(service, "user_plan", lambda *_: service.PLUS)
+        assert cast(dict[str, Any], service.get_entitlements(db, uid)["entitlements"])["monthly_ai"]["remaining"] == 190
+        clock.now.return_value = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        assert cast(dict[str, Any], service.get_entitlements(db, uid)["entitlements"])["monthly_ai"]["remaining"] == 200
+
+
+def test_export_links_keep_their_own_content(client, tmp_path, monkeypatch):
+    """Both signed links keep the right file and reject a changed owner."""
+    import asyncio
+    from app.infra.config import settings
+    from app.services.processing.export_service import ExportService
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    service = ExportService()
+    items = [asyncio.run(service.export_resume_artifact(
+        resume_content={"personal_info": {"name": "Sample"}, "projects": [{"name": title}]},
+        export_format="html", user_id=42,
+    )) for title in ("FirstStory", "SecondStory")]
+    for item, title in zip(items, ("FirstStory", "SecondStory")):
+        response = client.get(item.download_url)
+        assert response.status_code == 200
+        assert title in response.text
+        assert "no-store" in response.headers["cache-control"]
+        assert "Sample" in response.headers["content-disposition"]
+        assert client.get(item.download_url.replace("user_id=42", "user_id=43")).status_code == 403

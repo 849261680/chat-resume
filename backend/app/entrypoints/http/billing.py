@@ -24,6 +24,7 @@ from app.services.billing_webhook_service import PayPalWebhookService
 from app.services.paypal_billing_service import (
     PayPalBillingConfigurationError,
     PayPalBillingError,
+    PayPalMissingSubscription,
     PayPalBillingService,
 )
 
@@ -59,6 +60,8 @@ def _subscription_status_payload(
             "is_active": False,
         }
     effective = billing_status(db, subscription)
+    if subscription.provider == "paypal" and effective == "APPROVAL_PENDING" and (subscription.raw_payload or {}).get("lookup_missing_at"):
+        effective = "PAYPAL_REVIEW"
     if subscription.provider == "creem" and effective == "ACTIVE":
         if not paid_period(subscription):
             effective = "SUSPENDED"
@@ -310,6 +313,21 @@ async def sync_paypal_subscription(
         result = await PayPalBillingService().get_subscription(
             subscription_id=subscription_id
         )
+    except PayPalMissingSubscription as exc:
+        # A delayed lookup cannot overwrite a webhook or release a possibly payable link.
+        db.refresh(subscription, with_for_update=True)
+        if (subscription.status, subscription.last_provider_event_time, subscription.raw_payload) != before:
+            return _subscription_status_payload(db, subscription)
+        if subscription.status != "APPROVAL_PENDING":
+            raise HTTPException(502, "paypal_subscription_fetch_failed") from exc
+        data = dict(subscription.raw_payload or {})
+        data.pop("approval_url", None)
+        data.pop("links", None)
+        data["lookup_missing_at"] = int(time.time())
+        subscription.raw_payload = data
+        db.commit()
+        logger.warning("billing.paypal.pending_lookup_missing")
+        return _subscription_status_payload(db, subscription)
     except PayPalBillingConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -372,6 +390,9 @@ async def cancel_paypal_subscription(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="paypal_subscription_not_found",
         )
+
+    if subscription.status == "APPROVAL_PENDING":
+        raise HTTPException(409, "checkout_pending")
 
     try:
         await PayPalBillingService().cancel_subscription(

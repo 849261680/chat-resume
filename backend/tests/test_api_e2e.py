@@ -5658,3 +5658,79 @@ def test_export_links_keep_their_own_content(client, tmp_path, monkeypatch):
         assert "no-store" in response.headers["cache-control"]
         assert "Sample" in response.headers["content-disposition"]
         assert client.get(item.download_url.replace("user_id=42", "user_id=43")).status_code == 403
+
+
+def test_missing_paypal_pending_recovers_without_second_order(client, monkeypatch):
+    """Keep the original agreement until PayPal can confirm its state."""
+    from app.entrypoints.http import billing
+    from app.services.paypal_billing_service import PayPalMissingSubscription
+
+    class Provider(QuotedPlan):
+        """An unavailable agreement eventually becomes readable."""
+        state = "missing"
+
+        async def get_subscription(self, *, subscription_id):
+            """Resolve to an explicit terminal state only on the final query."""
+            if self.state == "missing":
+                raise PayPalMissingSubscription()
+            return dict(subscription_id=subscription_id, status=self.state, raw_payload={"plan_id": "P-TEST"})
+
+    monkeypatch.setattr(billing, "PayPalBillingService", Provider)
+    monkeypatch.setattr(billing.settings, "PAYPAL_PLAN_ID", "P-TEST")
+    uid = _register(client, "oldpaypal@example.org").json()["id"]
+    _login(client, "oldpaypal@example.org")
+    with _TestingSession() as db:
+        db.add(BillingSubscription(user_id=uid, provider="paypal", provider_subscription_id="I-OLD",
+            status="APPROVAL_PENDING", raw_payload={"approval_url": "https://www.paypal.com/old"}))
+        db.commit()
+    route = "/api/billing/paypal/subscriptions"
+    sync = route + "/I-OLD/sync"
+    assert client.get(sync).json()["status"] == "PAYPAL_REVIEW"
+    assert client.get("/api/billing/status").json()["status"] == "PAYPAL_REVIEW"
+    assert client.post(route, json={"price": "10.00", "currency_code": "USD"}).status_code == 409
+    assert client.post(route + "/I-OLD/cancel").status_code == 409
+    with _TestingSession() as db:
+        row = db.query(BillingSubscription).one()
+        assert row.status == "APPROVAL_PENDING"
+        assert "approval_url" not in (row.raw_payload or {})
+        assert billing.open_subscription(db, uid)
+    Provider.state = "EXPIRED"
+    assert client.get(sync).json()["status"] == "EXPIRED"
+    with _TestingSession() as db:
+        assert not billing.open_subscription(db, uid)
+
+
+@pytest.mark.asyncio
+async def test_paypal_missing_background_review_and_active_failures(client, monkeypatch):
+    """Back off missing approvals only, keep active failures visible and preserve webhook changes."""
+    from app.entrypoints.http import billing
+    from app.runtime import payment_recovery as recovery
+    from app.services.paypal_billing_service import PayPalMissingSubscription
+    attempts, incidents = [], []
+
+    class Missing:
+        """Reproduce the same lookup failure across different agreement states."""
+
+        async def get_subscription(self, *, subscription_id):
+            """Simulate a competing webhook before the error arrives."""
+            attempts.append(subscription_id)
+            if subscription_id == "I-RACE":
+                with _TestingSession() as db:
+                    db.query(BillingSubscription).filter_by(provider_subscription_id="I-RACE").update({"status": "ACTIVE"})
+                    db.commit()
+            raise PayPalMissingSubscription()
+
+    monkeypatch.setattr(billing, "PayPalBillingService", Missing)
+    monkeypatch.setattr(recovery.operations, "report", incidents.append)
+    with _TestingSession() as db:
+        for key in ("I-PENDING", "I-ACTIVE", "I-RACE"):
+            db.add(BillingSubscription(user_id=1, provider="paypal", provider_subscription_id=key,
+                status="ACTIVE" if key == "I-ACTIVE" else "APPROVAL_PENDING"))
+        db.commit()
+    await recovery.reconcile_batch(_TestingSession, 0)
+    assert incidents == ["sync"]
+    await recovery.reconcile_batch(_TestingSession, 0)
+    assert attempts.count("I-PENDING") == 1
+    assert attempts.count("I-ACTIVE") == 2
+    with _TestingSession() as db:
+        assert db.query(BillingSubscription).filter_by(status="ACTIVE").count() == 2

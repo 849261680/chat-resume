@@ -26,6 +26,17 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 
 
+def _normalize_model_fields(value: Any, field: str = "") -> Any:
+    """忽略模型返回的空值，让简历字段使用默认值，保留数字形式的电话和绩点。"""
+    if isinstance(value, dict):
+        return {key: _normalize_model_fields(item, key) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_normalize_model_fields(item) for item in value if item is not None]
+    if field in {"phone", "gpa"} and type(value) in (int, float):
+        return str(value)
+    return value
+
+
 def _restore_work_item(item: dict[str, Any], originals: dict[str, list[dict[str, str]]]) -> dict[str, Any]:
     """兼容旧版描述字段及模型返回的纯字符串要点。"""
     raw = item.get("highlights")
@@ -483,6 +494,7 @@ class AIResumeParser:
         """验证和增强数据"""
         logger.debug("开始数据验证和增强")
 
+        data = _normalize_model_fields(data)
         # 确保基本结构存在
         validated_data = {
             "personal_info": data.get("personal_info", {}),

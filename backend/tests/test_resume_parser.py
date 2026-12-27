@@ -556,3 +556,23 @@ def test_work_import_retains_source_bullets_and_locations(tmp_path):
     assert [h.text for h in second.highlights] == ["Reviewed returns.", "Presented results."]
     assert (first.location, second.location) == ("Seattle, WA", "Tacoma, WA")
     assert '"location"' in parser._create_prompt(source)
+
+
+def test_model_optional_fields_survive_upload_validation():
+    """模型返回空字段和数字时仍可保存整份简历。"""
+    from app.schemas.resume import ResumeCreate
+
+    data = {
+        "personal_info": {"name": "林小禾", "email": None, "phone": 13800000000},
+        "education": [{"school": "测试大学", "gpa": 3.8}],
+        "work_experience": [{"company": "示例公司", "location": None, "highlights": ["开发接口"]}],
+        "summary": {"text": None},
+    }
+    parsed = _parser()._validate_and_enhance(data, "林小禾")
+    content = ResumeCreate.model_validate({"title": "测试", "content": parsed}).content
+    assert content.personal_info.phone == "13800000000"
+    assert content.personal_info.email == ""
+    assert content.education[0].gpa == "3.8"
+    assert content.work_experience[0].location == ""
+    assert content.work_experience[0].highlights[0].text == "开发接口"
+    assert content.summary.text == ""

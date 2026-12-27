@@ -400,11 +400,17 @@ class ResumeAPI {
   /**
    * 查询简历上传解析任务状态
    */
-  // 用于获取简历uploadjob。
+  // 仅重试幂等的进度查询，避免短暂断网或网关故障导致用户重复上传。
   static async getResumeUploadJob(jobId: string): Promise<ResumeUploadJobStatus> {
-    const response = await apiFetch(`/api/upload/resume-jobs/${jobId}`)
-
-    return handleApiResponse<ResumeUploadJobStatus>(response)
+    const path = `/api/upload/resume-jobs/${jobId}`
+    for (const delay of [500, 1500]) {
+      const response = await fetchWithTimeout(path, {}, 10000).catch(() => null)
+      if (response && ![502, 503, 504].includes(response.status)) {
+        return handleApiResponse<ResumeUploadJobStatus>(response)
+      }
+      await new Promise(resolve => setTimeout(resolve, delay))
+    }
+    return handleApiResponse<ResumeUploadJobStatus>(await fetchWithTimeout(path, {}, 10000))
   }
 
   /**

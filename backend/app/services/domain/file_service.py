@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 import pdfplumber
 from docx import Document
+from docx.document import Document as WordDocument
+from docx.table import Table, _Cell
 
 from app.infra.config import settings
 from app.services.errors import ServicePayloadTooLargeError, ServiceValidationError
@@ -30,6 +32,20 @@ class UploadedFileContent:
     filename: str
     content: bytes
     content_type: str | None = None
+
+
+def _word_text(container: WordDocument | _Cell) -> str:
+    """Read paragraphs and nested tables in document order."""
+    parts = []
+    for block in container.iter_inner_content():
+        parts.append(_table_text(block) if isinstance(block, Table) else block.text)
+    return "\n".join(part for part in parts if part.strip())
+
+
+def _table_text(table: Table) -> str:
+    """Merged cells may appear multiple times in the Word layout grid."""
+    cells = {cell._tc: cell for row in table.rows for cell in row.cells}
+    return "\n".join(_word_text(cell) for cell in cells.values())
 
 
 class FileService:
@@ -73,10 +89,7 @@ class FileService:
         """从Word文档提取文本"""
         try:
             doc = Document(file_path)
-            text = ""
-            for paragraph in doc.paragraphs:
-                text += paragraph.text + "\n"
-            return text.strip()
+            return _word_text(doc).strip()
         except Exception as e:
             raise ServiceValidationError(
                 f"Failed to extract text from DOCX: {str(e)}"
@@ -105,7 +118,7 @@ class FileService:
 
         if file_extension == ".pdf":
             return self.extract_text_from_pdf(file_path)
-        elif file_extension in [".docx", ".doc"]:
+        elif file_extension == ".docx":
             return self.extract_text_from_docx(file_path)
         elif file_extension in [".txt", ".text"]:
             return self.extract_text_from_txt(file_path)

@@ -43,13 +43,19 @@ export function useEntitlements(syncReturn = false) {
   useEffect(() => {
     if (id == null) return
     let current = true
-    setResult(undefined)
+    // Keep the current order and any support draft mounted during background refresh.
     loadMembership(syncReturn)
       .then(data => { if (current) setResult({ id, data }) })
       .catch(() => { if (current) setResult({ id, data: null }) })
     return () => { current = false }
   }, [id, syncReturn, attempt])
   const data = result?.id === id ? result?.data : undefined
+  // Recheck a hosted checkout while settings are open, without starting another order.
+  useEffect(() => {
+    if (!syncReturn || data?.provider !== 'creem' || data.subscriptionStatus !== 'APPROVAL_PENDING') return
+    const timer = window.setTimeout(() => setAttempt(value => value + 1), 60000)
+    return () => window.clearTimeout(timer)
+  }, [data, syncReturn])
   return {
     syncFailed: data?.syncFailed,
     plan: data?.plan,

@@ -147,6 +147,8 @@ async def checkout_subscription(row: BillingSubscription, data: dict) -> str | N
         raise HTTPException(502, "creem_checkout_mismatch")
     if result.get("status") == "expired":
         row.status = "EXPIRED"
+        data.pop("approval_url", None)
+        row.raw_payload = data
     if result.get("status") != "completed":
         return None
     proof = full_discount(result, data)

@@ -336,7 +336,9 @@ export default function ResumesPage() {
         return job.resume_id
       }
       if (job.status === 'failed') {
-        throw new Error(job.error || t('parseFailed'))
+        if (job.error === 'upload_no_text') throw new Error(t('noText'))
+        if (job.error === 'upload_interrupted') throw new Error(t('interrupted'))
+        throw new Error(t('parseFailed'))
       }
       await sleep(UPLOAD_JOB_POLL_INTERVAL_MS)
     }
@@ -347,8 +349,8 @@ export default function ResumesPage() {
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
-    const allowedTypes = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain']
-    if (!allowedTypes.includes(file.type)) {
+    const allowedTypes = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain']
+    if (!/\.(pdf|docx|txt)$/i.test(file.name) || (file.type && !allowedTypes.includes(file.type))) {
       toast.error(t('uploadTypeError'))
       return
     }
@@ -450,7 +452,7 @@ export default function ResumesPage() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".pdf,.doc,.docx,.txt"
+        accept=".pdf,.docx,.txt"
         onChange={handleFileUpload}
         className="hidden"
       />

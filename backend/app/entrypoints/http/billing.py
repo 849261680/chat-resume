@@ -305,6 +305,7 @@ async def sync_paypal_subscription(
             detail="paypal_subscription_not_found",
         )
 
+    before = (subscription.status, subscription.last_provider_event_time, subscription.raw_payload)
     try:
         result = await PayPalBillingService().get_subscription(
             subscription_id=subscription_id
@@ -330,6 +331,8 @@ async def sync_paypal_subscription(
     if result.get("subscription_id") != subscription_id:
         raise HTTPException(502, "paypal_subscription_mismatch")
     db.refresh(subscription, with_for_update=True)
+    if (subscription.status, subscription.last_provider_event_time, subscription.raw_payload) != before:
+        return _subscription_status_payload(db, subscription)
     if subscription.status in _CLOSED or (
         result["status"] == "APPROVAL_PENDING" and subscription.status != "APPROVAL_PENDING"
     ):

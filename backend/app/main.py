@@ -104,12 +104,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         logger.exception("session_sweeper.startup.error")
 
+    from app.runtime.payment_recovery import payment_loop
+
+    payments = asyncio.create_task(payment_loop(SessionLocal))
     task = asyncio.create_task(_sweeper_loop(timeout))
     try:
         logger.info("app.ready")
         yield
     finally:
+        payments.cancel()
         task.cancel()
+        with suppress(asyncio.CancelledError):
+            await payments
         with suppress(asyncio.CancelledError):
             await task
 
@@ -441,8 +447,18 @@ async def _sweeper_loop(timeout_seconds: int) -> None:
     """用于定期扫描超时 paused session 的后台循环。"""
     from app.runtime.session_sweeper import sweep_timed_out_sessions
 
+    from app.services.upload_recovery import expire_uploads
+
     while True:
         await asyncio.sleep(_SWEEPER_INTERVAL_SECONDS)
+        try:
+            with SessionLocal() as db:
+                expired = expire_uploads(db)
+                db.commit()
+            if expired:
+                logger.warning("upload.expired count=%s", expired)
+        except Exception:
+            logger.exception("upload.expiry.failed")
         try:
             count = await sweep_timed_out_sessions(SessionLocal, timeout_seconds)
             if count:

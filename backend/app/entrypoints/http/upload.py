@@ -5,6 +5,7 @@
 处理文件格式检查、大小限制和上传错误处理。
 """
 
+import asyncio
 import logging
 from time import perf_counter
 from typing import NoReturn
@@ -28,6 +29,7 @@ from app.infra.rate_limit import limit
 from app.infra.database import SessionLocal, get_db
 from app.models.resume import ResumeUploadJob
 from app.schemas.resume import ResumeCreate
+from app.services.auth.account_deletion import locked_account
 from app.services.entitlements import require_resume_slot
 from app.services.domain import FileService, ResumeService, UploadedFileContent
 from app.services.errors import (
@@ -141,11 +143,14 @@ def _build_upload_job_status(job: ResumeUploadJob) -> ResumeUploadJobStatus:
 
 def _mark_upload_job_failed(
     db: Session,
-    job: ResumeUploadJob,
+    job_id: str,
     *,
     error: str,
 ) -> None:
     """用于标记上传任务失败状态。"""
+    job = db.query(ResumeUploadJob).filter_by(id=job_id, status="processing").with_for_update().first()
+    if job is None:
+        return
     job.status = _RESUME_UPLOAD_STATUS_FAILED
     job.error = error
     db.add(job)
@@ -158,20 +163,21 @@ async def process_resume_upload_job(job_id: str) -> None:
     file_service = FileService()
     request_started_at = perf_counter()
     stage = "load_job"
-    job = db.query(ResumeUploadJob).filter(ResumeUploadJob.id == job_id).first()
+    job = db.query(ResumeUploadJob).filter_by(id=job_id, status="queued").with_for_update().first()
     if job is None:
         logger.warning("resume_upload.job.missing job_id=%s", job_id)
         db.close()
         return
 
+    file_path = None
     try:
         job.status = _RESUME_UPLOAD_STATUS_PROCESSING
         job.error = None
         db.add(job)
-        db.commit()
-
         filename = job.original_filename
         file_path = job.file_path
+        uid = job.user_id
+        db.commit()
         if not file_path:
             raise ServiceValidationError("Uploaded file path is missing")
 
@@ -180,6 +186,8 @@ async def process_resume_upload_job(job_id: str) -> None:
         text = file_service.extract_text_from_file(file_path, filename)
         extract_elapsed_ms = (perf_counter() - extract_started_at) * 1000
 
+        if not text.strip():
+            raise ServiceValidationError("upload_no_text")
         stage = "parse_resume"
         parser = ResumeParser()
         logger.info(
@@ -188,11 +196,16 @@ async def process_resume_upload_job(job_id: str) -> None:
             job_id,
         )
         parse_started_at = perf_counter()
-        resume_data = await parser.parse_resume_text_async(text)
+        async with asyncio.timeout(600):
+            resume_data = await parser.parse_resume_text_async(text)
         parse_elapsed_ms = (perf_counter() - parse_started_at) * 1000
 
         stage = "save_resume"
         save_started_at = perf_counter()
+        locked_account(db, uid)
+        current = db.query(ResumeUploadJob).filter_by(id=job_id, status="processing").with_for_update().first()
+        if current is None:
+            return
         resume_service = ResumeService(db)
         resume_create = ResumeCreate.model_validate(
             {
@@ -201,7 +214,7 @@ async def process_resume_upload_job(job_id: str) -> None:
                 "original_filename": filename,
             }
         )
-        resume = resume_service.create(resume_create, job.user_id)
+        resume = resume_service.create(resume_create, uid, commit=False)
         save_elapsed_ms = (perf_counter() - save_started_at) * 1000
 
         job.status = _RESUME_UPLOAD_STATUS_COMPLETED
@@ -237,11 +250,12 @@ async def process_resume_upload_job(job_id: str) -> None:
             },
         )
         db.rollback()
-        _mark_upload_job_failed(db, job, error=str(exc))
+        error = "upload_no_text" if stage == "extract_text" else "upload_failed"
+        _mark_upload_job_failed(db, job_id, error=error)
     finally:
         try:
-            if job.file_path:
-                file_service.delete_file(job.file_path)
+            if file_path:
+                file_service.delete_file(file_path)
         finally:
             db.close()
 
@@ -260,7 +274,7 @@ async def upload_resume(
     """用于接收用户上传的简历并创建后台解析任务。"""
 
     # 验证文件类型
-    allowed_extensions = {".pdf", ".docx", ".doc", ".txt"}
+    allowed_extensions = {".pdf", ".docx", ".txt"}
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -272,7 +286,7 @@ async def upload_resume(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "Unsupported file format. Please upload PDF, DOCX, DOC, or TXT files."
+                "Unsupported file format. Please upload PDF, DOCX, or TXT files. Save older Word files as DOCX."
             ),
         )
 
@@ -305,10 +319,10 @@ async def upload_resume(
         db.add(job)
         db.commit()
         logger.info(
-            "resume_upload.job.created job_id=%s user_id=%s filename=%s total_ms=%.2f",
+            "resume_upload.job.created job_id=%s user_id=%s extension=%s total_ms=%.2f",
             job.id,
             current_user["id"],
-            filename,
+            file_extension,
             (perf_counter() - request_started_at) * 1000,
         )
         background_tasks.add_task(process_resume_upload_job, job.id)
@@ -324,7 +338,7 @@ async def upload_resume(
         logger.warning(
             "resume_upload.failed",
             extra={
-                "upload_filename": filename,
+                "extension": file_extension,
                 "stage": stage,
                 "error_type": type(e).__name__,
                 "total_ms": round((perf_counter() - request_started_at) * 1000, 2),
@@ -337,7 +351,7 @@ async def upload_resume(
         logger.exception(
             "resume_upload.failed",
             extra={
-                "upload_filename": filename,
+                "extension": file_extension,
                 "stage": stage,
                 "error_type": type(e).__name__,
                 "total_ms": round((perf_counter() - request_started_at) * 1000, 2),

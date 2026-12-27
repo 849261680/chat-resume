@@ -240,3 +240,15 @@ test('English tool labels use stable ids', async () => {
   assert.equal(toolLabel(event, 'en'), 'Add bullet')
   assert.equal(toolLabel(event, 'zh'), '新增要点')
 })
+
+test('rejecting an edit keeps the declined diff without a successful activity row', () => {
+  const events = [
+    { type: 'tool_result', callId: 'previous', toolName: 'Update bullet' },
+    { type: 'tool_call', callId: 'b', toolName: 'Update bullet' },
+    { type: 'tool_pending', callId: 'b', toolName: 'Update bullet', diffItems: [{ before: 'old', after: 'new' }] },
+  ]
+  const result = protocol.reduceStreamSsePayload(
+    { events, content: '' }, { tool_rejected: true, call_id: 'b', tool_name: 'Update bullet' }, 'Tool call')
+  assert.deepEqual(result.state.events.map(e => e.type), ['tool_result', 'tool_rejected'])
+  assert.equal(result.state.events[1].diffItems[0].before, 'old')
+})

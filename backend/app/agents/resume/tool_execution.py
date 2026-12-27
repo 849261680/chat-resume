@@ -42,6 +42,13 @@ logger = logging.getLogger("app.agents.resume.runtime")
 _TOOL_ARGUMENTS_PARSE_ERROR_KEY = "__tool_arguments_parse_error"
 
 
+def _decision_notice(locale: str, feedback: str | None) -> str:
+    """Localize the status shown after a rejection or a request to revise."""
+    if locale == "en":
+        return "I'll revise this edit using your feedback." if feedback else "This change was rejected."
+    return "已收到反馈，我会重新生成修改。" if feedback else "已取消这处修改。"
+
+
 def _rejection_message(context: dict[str, Any], edit: dict[str, Any], feedback: str | None) -> str:
     """Keep the latest correction scoped to the rejected edit for both approval paths."""
     context["edit_feedback"] = feedback
@@ -315,11 +322,7 @@ class ResumeToolExecutionStage:
             stream_state=stream_state,
             event_queue=event_queue,
             event_callback=event_callback,
-            content=(
-                "已收到反馈，我会重新生成修改。"
-                if confirmation_result.feedback
-                else "已取消这处修改。"
-            ),
+            content=_decision_notice(context.get("locale", "zh"), confirmation_result.feedback),
         )
         return False, rejected_error
 
@@ -520,11 +523,7 @@ class ResumeToolExecutionStage:
             stream_state=stream_state,
             event_queue=event_queue,
             event_callback=event_callback,
-            content=(
-                "已收到反馈，我会重新生成修改。"
-                if confirmation_result.feedback
-                else "已取消这处修改。"
-            ),
+            content=_decision_notice(context.get("locale", "zh"), confirmation_result.feedback),
         )
         return json.dumps(rejected, ensure_ascii=False)
 

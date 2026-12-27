@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import pytest
 
 from app.services.agent.resume_agent_persistence import ResumeAgentPersistence
 
@@ -113,3 +114,40 @@ def test_allowed_sections_prefer_visible_modules_mapping() -> None:
     assert "work_experience" in allowed
     assert "personal_info" in allowed
     assert "work" not in allowed
+
+
+@pytest.mark.asyncio
+async def test_approved_content_is_saved_before_the_next_decision(monkeypatch):
+    """A reload during the second card sees only committed changes."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.services.agent import resume_agent_run as run
+
+    resume = SimpleNamespace(content={"summary": {"text": "original"}}, owner_id=2, layout_config={})
+    service = Mock()
+    service.get_by_id.return_value = resume
+    monkeypatch.setattr(run, "ResumeService", lambda db: service)
+    agent = run.ResumeAgentRunOrchestrator(Mock(), agent_factory=Mock())
+    monkeypatch.setattr(agent, "_create_session", Mock())
+    monkeypatch.setattr(agent, "_record_stream_event", lambda *args, event, **kw: event)
+    saved = {"summary": {"text": "accepted"}}
+
+    async def events(**kwargs):
+        """Model approval and a second proposal that is later rejected."""
+        yield {"tool_pending": True}
+        yield {"tool_confirmed": True, "resume_content": saved}
+        yield {"tool_pending": True}
+        yield {"tool_rejected": True}
+
+    monkeypatch.setattr(agent, "_run_harness_stream", events)
+    request = run.ResumeAgentStreamInput(message="edit", resume_id=1, user_id=2, request_id=None)
+    stream = agent._run_stream(request=request, session_id="test", confirmation_queue=None)
+    await anext(stream)
+    await anext(stream)
+    service.update.assert_not_called()
+    assert (await anext(stream))["tool_confirmed"]
+    service.update.assert_called_once_with(1, {"content": saved})
+    assert (await anext(stream))["tool_pending"]
+    async for _ in stream:
+        pass
+    service.update.assert_called_once()

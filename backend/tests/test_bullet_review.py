@@ -106,3 +106,36 @@ def test_result_first_explanation_matches_actual_change():
     assert propose(before, after, reason="把量化结果前置") == "misleading_reason"
     assert propose(before, "每周盘点时间从5小时降至2小时，使用 Excel 整理库存数据。",
                    reason="把量化结果前置") == "accept"
+
+
+@pytest.mark.parametrize("extra", [
+    "for the team", "for senior leadership", "for stakeholders", "for customers",
+    "for the sales team", "to help managers correct stock levels",
+])
+def test_unverified_audience_and_purpose(extra):
+    """Do not invent users or downstream actions in the feedback rewrite."""
+    assert propose("Built a dashboard", f"Built a dashboard {extra}.") == "unsupported"
+
+
+def test_audience_must_be_grounded_and_match_the_current_edit():
+    """An audience can come from the source or affirmative feedback, never a denial."""
+    edit = "Built a dashboard for the team."
+    assert propose("Built a dashboard", edit, feedback="The dashboard was for the team.") == "accept"
+    assert propose("Built a dashboard", edit, feedback='Remove “for the team” because no audience was specified.') == "unsupported"
+    assert propose("Built a dashboard", edit, feedback="Remove 'for the team'.") == "unsupported"
+    assert propose("Built a dashboard for customers", edit) == "unsupported"
+    assert propose("为团队制作了报表", "制作了供团队使用的报表") == "accept"
+    assert propose("制作报表", "为团队制作报表") == "unsupported"
+    assert propose("制作报表", "为管理层制作报表") == "unsupported"
+
+
+def test_separate_actions_do_not_establish_shared_impact():
+    """Two separate actions should not automatically share credit for a change."""
+    source = "Built a dashboard and automated reports. Reporting time fell from 6 hours to 2 hours."
+    inferred = "Reporting time fell from 6 hours to 2 hours after building a dashboard and automating reports."
+    assert propose(source, inferred) == "unsupported"
+    assert propose(source, inferred, "Keep both technologies.") == "unsupported"
+    assert propose(source, "Reporting time fell from 6 hours to 2 hours. Built a dashboard and automated reports.") == "accept"
+    assert propose(source, inferred, "Both actions together cut reporting time.") == "accept"
+    assert propose("Flagged discrepancies for store managers.",
+                   "Flagged discrepancies to help store managers correct stock levels.") == "unsupported"

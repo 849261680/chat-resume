@@ -34,3 +34,15 @@ test('English resume counts use the correct singular on both plans', () => {
     assert.match(t(key, { total: 2, limit: 3 }), /^2 resumes ·/)
   }
 })
+
+test('skill section shows its heading once and preserves named categories in print and preview', () => {
+  const { default: SkillsPreview } = require('./SkillsPreview.tsx')
+  const data = [{ category: ' skills ', items: ['SQL'] }, { category: 'Languages', items: ['English'] }]
+  for (const templateStyle of ['classic', 'formal', 'emerald']) {
+    const html = renderToStaticMarkup(element(NextIntlClientProvider, { locale: 'en', messages, timeZone: 'UTC' },
+      element(SkillsPreview, { data, templateStyle })))
+    assert.equal(html.match(/skills/gi)?.length, 1)
+    assert.match(html, /Languages/)
+    assert.match(html, /SQL/)
+  }
+})

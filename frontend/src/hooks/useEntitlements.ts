@@ -1,7 +1,6 @@
 // 登录后从后端读取套餐，查询失败时保持未知状态，避免误报 Free。
 import { useEffect, useState } from 'react'
-import { useTranslations } from 'next-intl'
-import { billingApi, type BillingPlan } from '@/lib/api'
+import { billingApi } from '@/lib/api'
 import { watchQuotes, type Quotes } from '@/lib/planQuotes'
 import { useAuth } from '@/lib/auth'
 
@@ -80,17 +79,4 @@ export function usePrice() {
   const plan = quotes.creem ?? quotes.paypal ?? null
   const priceFailed = quotes.paypal === null && quotes.creem === null
   return { plan, ...quotes, priceFailed, reloadPrice: () => setAttempt(n => n + 1) }
-}
-
-// Share the verified price across plan cards and checkout.
-export function usePlanCards(plan: BillingPlan | null) {
-  const t = useTranslations('dashboard.pricing.plans')
-  const price = plan ? '$' + plan.price : '—'
-  return (['free', 'plus'] as const).map(id => ({
-    id,
-    name: id === 'free' ? 'Free' : 'Plus',
-    price: id === 'free' ? '$0' : price,
-    tagline: t(`${id}.tagline`),
-    features: t.raw(`${id}.features`) as string[],
-  }))
 }

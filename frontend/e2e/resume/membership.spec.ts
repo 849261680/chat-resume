@@ -96,7 +96,7 @@ test('免费简历满额后可从付费墙进入 Plus 结账', async ({ page }) 
   await create.click()
   await dialog.getByRole('link', { name: '查看 Plus 套餐' }).click()
   await expect(page.getByText('每月 200 条 AI 消息')).toBeVisible()
-  await page.getByRole('button', { name: 'Plus', exact: true }).click()
+  await page.getByRole('button', { name: '立即升级', exact: true }).click()
   await expect(page.getByRole('button', { name: '使用 PayPal 支付' })).toBeVisible()
 })
 
@@ -106,10 +106,10 @@ test('Visitors can retry a failed quote and preserve Plus intent through registr
   }))
   await page.route('**/api/billing/paypal/plan', route => route.fulfill({ status: 503 }), { times: 1 })
   await page.goto('/en/pricing')
-  const plus = page.getByRole('button', { name: 'Plus', exact: true })
+  const plus = page.getByRole('button', { name: 'Upgrade now', exact: true })
   await expect(plus).toBeDisabled()
   await page.getByText('Price unavailable. Retry').click()
-  await expect(page.getByText('10.00', { exact: true })).toBeVisible()
+  await expect(page.getByText('$10', { exact: true })).toBeVisible()
   await plus.click()
   await page.locator('a[href*="register?next="]').first().click()
   await expect(page).toHaveURL(/\/en\/register\?next=/)
@@ -236,3 +236,24 @@ test('Unverified PayPal order offers support and recheck without a second checko
   await page.locator('summary').filter({ hasText: 'Contact support' }).click()
   await expect(page.locator('textarea')).toHaveValue(/I-REVIEW/)
 })
+
+for (const locale of ['zh', 'en']) {
+  test(`Mobile pricing shows localized benefits and billing terms (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 })
+    await page.route('**/api/billing/*/plan', route => route.fulfill({
+      json: { price: '10.00', currency_code: 'USD', interval: 'MONTH' },
+    }))
+    await page.goto('/' + locale + '/pricing')
+    const zh = locale === 'zh'
+    const card = page.getByRole('region', { name: 'Plus', exact: true })
+    await expect(card.getByText('Plus', { exact: true })).toHaveCount(1)
+    await expect(card.getByText('$10', { exact: true })).toBeVisible()
+    await expect(card.getByText(zh ? '/ 月' : '/ month')).toBeVisible()
+    await expect(card.getByText(zh ? /每月自动续费/ : /Renews monthly/)).toBeVisible()
+    await expect(card.getByRole('button', { name: zh ? '立即升级' : 'Upgrade now' })).toBeEnabled()
+    await expect(card.getByText(zh ? /岗位截图/ : /screenshots/)).toBeVisible()
+    await expect(page.getByText(zh ? '导出 PDF 简历' : 'Export resumes as PDFs', { exact: true })).toHaveCount(2)
+    await expect(page.getByText(/UTC/)).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  })
+}

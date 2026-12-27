@@ -1940,8 +1940,8 @@ async def test_resume_tool_execution_stage_hides_noop_preview_failure():
     assert stream_state["visible_tool_call_ids"] == set()
 
 @pytest.mark.asyncio
-async def test_resume_tool_execution_stage_sends_unsupported_claims_to_confirmation():
-    """用于验证无来源事实不再被后端门禁拦截。"""
+async def test_resume_tool_execution_stage_blocks_unsupported_claims_before_confirmation():
+    """无来源数字和技术不得进入确认卡。"""
     agent = ResumeAgent()
     stage = ResumeToolExecutionStage()
     resume = {
@@ -1994,17 +1994,16 @@ async def test_resume_tool_execution_stage_sends_unsupported_claims_to_confirmat
     while not event_queue.empty():
         events.append(event_queue.get_nowait())
 
-    assert result.details["success"] is True
-    assert resume["projects"][0]["highlights"][0]["text"] == "引入 Redis 与 Kafka 优化搜索链路，支撑 10万 DAU 并将延迟降低 70%"
-    assert any(event.get("tool_pending") for event in events)
-    assert any(event.get("tool_confirmed") for event in events)
-    assert not any(event.get("tool_call_failed") for event in events)
-    assert executed_tools[0]["success"] is True
+    assert result.details["success"] is False
+    assert result.details["error"]["type"] == "unsupported"
+    assert resume["projects"][0]["highlights"][0]["text"] == "用 Spring Boot 写了商品发布和搜索接口"
+    assert events == []
+    assert executed_tools == []
 
 
 @pytest.mark.asyncio
-async def test_auto_execute_stage_mutates_without_quality_gate():
-    """用于验证免确认工具不再经过事实质量门禁。"""
+async def test_auto_execute_stage_rejects_unverified_technology():
+    """免确认路径也不能把技能表或岗位要求写成项目事实。"""
     agent = ResumeAgent()
     stage = ResumeToolExecutionStage()
     resume = {
@@ -2046,16 +2045,15 @@ async def test_auto_execute_stage_mutates_without_quality_gate():
         stream_state={"visible_tool_call_ids": set(), "chunk_index": 0, "response_parts": []},
     )
 
-    assert result.details["success"] is True
-    assert result.details["updated_section"] == "projects"
-    assert "索引优化" in resume["projects"][0]["highlights"][0]["text"]
-    assert executed_tools[0]["name"] == "优化要点"
-    assert executed_tools[0]["success"] is True
+    assert result.details["success"] is False
+    assert result.details["error"]["type"] == "unsupported"
+    assert resume["projects"][0]["highlights"][0]["text"] == "用 Spring Boot 写了商品发布和搜索接口"
+    assert executed_tools[0]["success"] is False
 
 
 @pytest.mark.asyncio
-async def test_resume_tool_execution_stage_allows_low_quality_diff_confirmation():
-    """用于验证低质量候选也会进入用户确认。"""
+async def test_resume_tool_execution_stage_rejects_keyword_stuffing_with_new_skills():
+    """不得为了关键词覆盖将未核实的技术写入项目。"""
     agent = ResumeAgent()
     stage = ResumeToolExecutionStage()
     resume = {
@@ -2108,11 +2106,11 @@ async def test_resume_tool_execution_stage_allows_low_quality_diff_confirmation(
     while not event_queue.empty():
         events.append(event_queue.get_nowait())
 
-    assert result.details["success"] is True
-    assert resume["projects"][0]["highlights"][0]["text"] == "负责 Spring Boot、MySQL、后端、接口、系统相关工作"
-    assert any(event.get("tool_pending") for event in events)
-    assert any(event.get("tool_confirmed") for event in events)
-    assert not any(event.get("tool_call_failed") for event in events)
+    assert result.details["success"] is False
+    assert result.details["error"]["type"] == "unsupported"
+    assert resume["projects"][0]["highlights"][0]["text"] == "用 Spring Boot 写了商品发布和搜索接口"
+    assert events == []
+    assert executed_tools == []
 
 
 @pytest.mark.asyncio
@@ -2151,7 +2149,7 @@ async def test_resume_tool_execution_stage_allows_weak_action_chain_confirmation
             "section": "projects",
             "item_id": "proj_1",
             "bullet_id": "hl_1",
-            "text": "使用 Redis 缓存商品搜索热点数据，将搜索接口平均延迟从 500ms 降至 300ms，响应速度提升约 40%",
+            "text": "使用 Redis 后，商品搜索平均延迟从 500ms 降至 300ms，降低约 40%",
             "reason": "使用用户补充的真实事实",
         },
         context={
@@ -2171,7 +2169,7 @@ async def test_resume_tool_execution_stage_allows_weak_action_chain_confirmation
         events.append(event_queue.get_nowait())
 
     assert result.details["success"] is True
-    assert resume["projects"][0]["highlights"][0]["text"] == "使用 Redis 缓存商品搜索热点数据，将搜索接口平均延迟从 500ms 降至 300ms，响应速度提升约 40%"
+    assert resume["projects"][0]["highlights"][0]["text"] == "使用 Redis 后，商品搜索平均延迟从 500ms 降至 300ms，降低约 40%"
     assert any(event.get("tool_pending") for event in events)
     assert any(event.get("tool_confirmed") for event in events)
     assert not any(event.get("tool_call_failed") for event in events)

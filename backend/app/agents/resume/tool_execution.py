@@ -34,11 +34,21 @@ from app.agents.resume.tool_lifecycle import (
 from app.infra.config import settings
 from app.runtime.contracts import AgentDefinition, RuntimeEventCallback
 from app.runtime.tool_confirmation import ToolConfirmationPolicy
+from app.tools.resume.bullet_review import REVIEW_ERRORS, bullet_target
 from app.types.stream import ResumeStreamEvent
 
 logger = logging.getLogger("app.agents.resume.runtime")
 
 _TOOL_ARGUMENTS_PARSE_ERROR_KEY = "__tool_arguments_parse_error"
+
+
+def _rejection_message(context: dict[str, Any], edit: dict[str, Any], feedback: str | None) -> str:
+    """Keep the latest correction scoped to the rejected edit for both approval paths."""
+    context["edit_feedback"] = feedback
+    context["feedback_target"] = bullet_target(edit)
+    if feedback:
+        return f"用户拒绝了此修改，并反馈：{feedback}"
+    return "用户拒绝了此修改"
 
 
 class ResumeToolExecutionStage:
@@ -277,9 +287,7 @@ class ResumeToolExecutionStage:
         if confirmation_result.confirmed:
             SdkToolApprovalState(context).mark_approved(call_id)
             return True, None
-        rejected_error = "用户拒绝了此修改"
-        if confirmation_result.feedback:
-            rejected_error = f"用户拒绝了此修改，并反馈：{confirmation_result.feedback}"
+        rejected_error = _rejection_message(context, tool_input, confirmation_result.feedback)
         rejected = {
             "success": False,
             "error": rejected_error,
@@ -418,7 +426,7 @@ class ResumeToolExecutionStage:
                 tool_started_at,
             )
             self.record_tool_executed(stream_state, call_id)
-            if self.is_noop_preview_failure(preview_result):
+            if self.is_hidden_preview_failure(preview_result):
                 return json.dumps(result, ensure_ascii=False)
             await self.publish_visible_tool_call_once(
                 call_id=call_id,
@@ -484,9 +492,7 @@ class ResumeToolExecutionStage:
         )
         if confirmation_result.confirmed:
             return preview_result
-        rejected_error = "用户拒绝了此修改"
-        if confirmation_result.feedback:
-            rejected_error = f"用户拒绝了此修改，并反馈：{confirmation_result.feedback}"
+        rejected_error = _rejection_message(context, tool_input, confirmation_result.feedback)
         rejected = {
             "success": False,
             "error": rejected_error,
@@ -934,7 +940,7 @@ class ResumeToolExecutionStage:
         output = json.dumps(result, ensure_ascii=False)
         SdkToolApprovalState(context).store_preapproval_output(call_id, output)
         self.trace_tool_executed(agent, run_id, call_id, tool_name, tool_result, tool_started_at)
-        if self.is_noop_preview_failure(tool_result):
+        if self.is_hidden_preview_failure(tool_result):
             return
         await self.publish_visible_tool_call_once(
             call_id=call_id,
@@ -1050,12 +1056,15 @@ class ResumeToolExecutionStage:
         result = tool_result.get("result")
         return isinstance(result, dict) and result.get("success") is False
     @staticmethod
-    def is_noop_preview_failure(tool_result: dict[str, Any]) -> bool:
-        """用于识别不会落库的同文改写失败，避免污染用户工具卡片。"""
+    def is_hidden_preview_failure(tool_result: dict[str, Any]) -> bool:
+        """同文或质量检查失败仅反馈给模型，不创建用户确认卡。"""
         result = tool_result.get("result")
         message = tool_result.get("display_message")
         if isinstance(result, dict):
-            message = result.get("message") or result.get("error") or message
+            error = result.get("error")
+            if isinstance(error, dict) and error.get("type") in REVIEW_ERRORS:
+                return True
+            message = result.get("message") or error or message
         return isinstance(message, str) and "新旧" in message and "未执行修改" in message
 
     @staticmethod

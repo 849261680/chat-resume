@@ -57,11 +57,14 @@ class ResumeAgentStreamInput:
         if self.client_request_id != "ai_first_analysis":
             return self.message
         return (
-            f"{self.message}\nBriefly identify up to three role-fit gaps. "
-            "Before requesting missing evidence, choose the most relevant existing accomplishment. "
-            "Call update_bullet once to propose a concrete, useful rewrite for approval before asking "
-            "any follow-up question. Preserve all supplied facts and numbers. Never add unsupported "
-            "skills, outcomes or recommendations. If no grounded edit is possible, ask one question instead. "
+            f"{self.message}\nGive one short observation. Use plain language without internal IDs. "
+            "If a meaningful rewrite is possible, propose one update_bullet before asking questions. "
+            "Choose a role-relevant improvement and lead with the measured result when available. "
+            "Preserve facts and numbers. Do not infer steps, deliverables or outcomes. "
+            "Put the outcome in the FIRST clause, before the method. Verify reason against the change. "
+            "If a bullet already leads with the result and explains how, leave it alone. "
+            "If all are strong, give a one-sentence explanation only. No questions or tools. "
+            "If too vague, use ask_user for ONE specific action only, with short neutral options, no assumed achievements. "
             f"Reply in {'English' if self.locale == 'en' else 'Chinese'}, including questions and edits."
         )
 

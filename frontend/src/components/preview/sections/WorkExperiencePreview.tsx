@@ -29,6 +29,7 @@ function WorkExperienceItem({ work, lineIndex, templateStyle = 'classic' }: { wo
             {work.company && <span className="resume-emerald-strong">{work.company}</span>}
             {work.company && work.position && <span className="resume-emerald-subtle">·</span>}
             {work.position && <span>{work.position}</span>}
+            {work.location && <span className="resume-emerald-subtle font-normal">{work.location}</span>}
           </div>
           {work.duration && <span className="resume-emerald-subtle shrink-0 font-normal">{work.duration}</span>}
         </div>
@@ -48,7 +49,7 @@ function WorkExperienceItem({ work, lineIndex, templateStyle = 'classic' }: { wo
     return (
       <div data-line-index={lineIndex} className="relative print:break-inside-avoid resume-formal-item" style={{ marginBottom: 'calc(var(--spacing-scale, 1) * 16px)' }}>
         <div className="flex items-baseline justify-between gap-4 text-sm text-gray-900 font-semibold" style={{ marginBottom: 'calc(var(--spacing-scale, 1) * 8px)' }}>
-          <span className="min-w-0">{[work.company, work.position].filter(Boolean).join(' | ')}</span>
+          <span className="min-w-0">{[work.company, work.position, work.location].filter(Boolean).join(' | ')}</span>
           {work.duration && <span className="shrink-0 font-normal">{work.duration}</span>}
         </div>
 
@@ -80,6 +81,7 @@ function WorkExperienceItem({ work, lineIndex, templateStyle = 'classic' }: { wo
               </span>
             </>
           )}
+          {work.location && <span className="text-sm text-gray-700">{work.location}</span>}
         </div>
         <div className="text-sm text-gray-900 ml-4 whitespace-nowrap">
           {work.duration}

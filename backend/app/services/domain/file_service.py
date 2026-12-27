@@ -38,7 +38,14 @@ def _word_text(container: WordDocument | _Cell) -> str:
     """Read paragraphs and nested tables in document order."""
     parts = []
     for block in container.iter_inner_content():
-        parts.append(_table_text(block) if isinstance(block, Table) else block.text)
+        if isinstance(block, Table):
+            parts.append(_table_text(block))
+            continue
+        text = block.text.strip()
+        # Word 列表符号由样式生成，段落文本本身不含符号。
+        if text and block.style and block.style.name.startswith("List Bullet") and not text.startswith("•"):
+            text = f"• {text}"
+        parts.append(text)
     return "\n".join(part for part in parts if part.strip())
 
 

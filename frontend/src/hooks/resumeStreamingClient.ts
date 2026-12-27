@@ -173,6 +173,16 @@ export class ResumeStreamingClient {
     return { sessionId: body.session_id, action }
   }
 
+  // 明确停止服务端任务，避免将用户停止误当成刷新。
+  async stopSession(sessionId: string) {
+    const response = await this.fetchImpl(apiUrl('/api/ai/chat/stop', this.apiBaseUrl), {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId }),
+    })
+    if (!response.ok) throw new ResumeStreamingHttpError(response.status, 'Could not stop session')
+  }
+
   // 用于提交工具确认或拒绝。
   async confirmTool(params: {
     sessionId: string

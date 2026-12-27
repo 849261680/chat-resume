@@ -153,6 +153,8 @@ export function useResumeChatPanel({
     updateStickToBottom()
   }, [enabled, updateStickToBottom])
 
+  const lastApproval = useRef<string | undefined>(undefined)
+
   /**
    * 当消息列表或流式内容变化时，按当前粘底策略自动滚动。
    */
@@ -160,7 +162,11 @@ export function useResumeChatPanel({
     const hasNewMessage = messages.length > previousMessageCountRef.current
     previousMessageCountRef.current = messages.length
 
-    if (!shouldStickToBottomRef.current && !hasNewMessage) {
+    // 新确认卡必须进入视口，普通文本流仍尊重用户的阅读位置。
+    const pending = streamEvents.find(event => event.type === 'tool_pending')
+    const newApproval = pending && pending.callId !== lastApproval.current
+    lastApproval.current = pending?.callId
+    if (!shouldStickToBottomRef.current && !hasNewMessage && !newApproval) {
       return
     }
     const behavior: ScrollBehavior = isStreaming ? 'auto' : (hasNewMessage ? 'smooth' : 'auto')

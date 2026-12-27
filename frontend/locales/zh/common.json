@@ -58,7 +58,7 @@
     "secondaryCta": "已有账户，去登录",
     "mockAssistantLabel": "AI Resume Assistant",
     "mockAssistantMessage": "你好！我已分析你的简历，发现工作经历的描述缺乏量化数据，建议补充具体成果。",
-    "mockUserMessage": "好的，帮我优化「后端开发」这段经历",
+    "mockUserMessage": "我做了缓存优化，接口响应时间降低了 68%，支撑 10 万以上日活。帮我写进简历。",
     "mockResultPrefix": "已将「参与系统优化」改写为「通过缓存改造将接口响应时间降低",
     "mockResultMiddle": "，支撑",
     "mockResultSuffix": "日活」",

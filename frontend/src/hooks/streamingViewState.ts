@@ -44,6 +44,13 @@ export interface StreamingViewStatePatch {
   completedToolCallId?: string
 }
 
+// 批量工具先逐个征求同意，再统一执行。保留协议历史，只展示最后一张待确认卡。
+function visibleEvents(events: StreamEvent[]): StreamEvent[] {
+  const pending = events.reduce<StreamEvent | undefined>((last, event) =>
+    event.type === 'tool_pending' ? event : last, undefined)
+  return events.filter(event => event.type !== 'tool_pending' || event === pending)
+}
+
 // 用于从 streaming reduction 中提取前端状态补丁。
 export function buildStreamingViewStatePatch(
   reduction: StreamingViewReduction,
@@ -51,11 +58,9 @@ export function buildStreamingViewStatePatch(
   const data = reduction.data
   const protocolEvent = reduction.protocolEvent
   const resumeContent = objectValue(data.resume_content)
-  const streamEvents = protocolEvent ? [...reduction.state.events] : undefined
-  const yieldBeforeStreamEvents = shouldYieldBeforePendingEvent(
-    reduction.previousEvents,
-    protocolEvent,
-  )
+  const streamEvents = protocolEvent ? visibleEvents(reduction.state.events) : undefined
+  const yieldBeforeStreamEvents = !reduction.previousEvents.some(event => event.type === 'tool_pending')
+    && shouldYieldBeforePendingEvent(reduction.previousEvents, protocolEvent)
   return {
     nextCursor: typeof reduction.nextCursor === 'string' ? reduction.nextCursor : undefined,
     error: data.error ? String(data.error) : undefined,

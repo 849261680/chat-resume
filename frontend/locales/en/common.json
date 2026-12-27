@@ -58,7 +58,7 @@
     "secondaryCta": "Already have an account? Log in",
     "mockAssistantLabel": "AI Resume Assistant",
     "mockAssistantMessage": "I analyzed your resume and found that your work experience needs more measurable outcomes.",
-    "mockUserMessage": "Help me improve the backend developer experience section",
+    "mockUserMessage": "I added caching, cut API response time by 68%, and supported 100K+ daily users. Help me word that.",
     "mockResultPrefix": "Rewrote \"participated in system optimization\" as \"reduced API response time by",
     "mockResultMiddle": "through caching and supported",
     "mockResultSuffix": "daily active users\"",

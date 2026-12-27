@@ -26,6 +26,17 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 
 
+def _restore_work_item(item: dict[str, Any], originals: dict[str, list[dict[str, str]]]) -> dict[str, Any]:
+    """兼容旧版描述字段及模型返回的纯字符串要点。"""
+    raw = item.get("highlights")
+    points = raw if isinstance(raw, list) else []
+    highlights = [{"text": point} if isinstance(point, str) else point for point in points if isinstance(point, (str, dict))]
+    if len(highlights) <= 1:
+        text = highlights[0].get("text") if highlights else item.get("description")
+        highlights = originals.get(str(text or "").strip(), highlights)
+    return {**item, "highlights": highlights}
+
+
 class AIResumeParser:
     """使用 DeepSeek 或 OpenRouter 解析简历。"""
 
@@ -268,6 +279,8 @@ class AIResumeParser:
 4. 将“开源经历”“开源贡献”“Open Source Contributions”等章节逐项提取到 open_source，普通项目经历放到 projects。不要合并、重复或遗漏两个章节的条目。
 5. 每个开源项目保留原文的名称、角色、时间、链接和每一条贡献。合并同一条内的换行，按原文顺序保留所有要点和数字，不要概括或编造。没有开源经历则返回空数组。
 
+6. 每段工作单独保留原文的工作地点 location，不要使用个人住址代替。原文每条列表项对应一个 highlights 对象，保留顺序、数字和完整原句，不要合并相邻要点或拆开同一要点的多句话。
+
 **简历内容：**
 {text}
 
@@ -298,7 +311,8 @@ class AIResumeParser:
       "company": "公司名称",
       "position": "职位",
       "duration": "时间段", 
-      "description": "工作描述"
+      "location": "工作地点",
+      "highlights": [{{"text": "第一条工作要点原文"}}, {{"text": "第二条工作要点原文"}}]
     }}
   ],
   "skills": [
@@ -451,6 +465,18 @@ class AIResumeParser:
             })
         return result
 
+    @staticmethod
+    def _work_items(items: Any, source: str) -> list[dict[str, Any]]:
+        """仅当合并文本与原始列表完全一致时，恢复原文分条。"""
+        if not isinstance(items, list):
+            return []
+        groups = re.findall(r"(?:^• [^\n]+(?:\n|$)){2,}", source, re.MULTILINE)
+        originals = {}
+        for group in groups:
+            lines = [line[2:].strip() for line in group.splitlines()]
+            originals[" ".join(lines)] = [{"text": line} for line in lines]
+        return [_restore_work_item(item, originals) for item in items if isinstance(item, dict)]
+
     def _validate_and_enhance(
         self, data: Dict[str, Any], original_text: str
     ) -> Dict[str, Any]:
@@ -462,7 +488,7 @@ class AIResumeParser:
             "personal_info": data.get("personal_info", {}),
             "summary": data.get("summary") or {"text": ""},
             "education": data.get("education", []),
-            "work_experience": data.get("work_experience", []),
+            "work_experience": self._work_items(data.get("work_experience"), original_text),
             "skills": data.get("skills", []),
             "projects": self._project_items(data.get("projects")),
             "open_source": self._project_items(data.get("open_source")),

@@ -141,11 +141,9 @@ export class StreamingUiSession {
       eventsBefore: summarizeToolEvents(record.previousEvents),
     })
     const appendedAt = this.nowMs()
-    this.pendingToolTimings[record.callId] = {
-      receivedAt,
-      appendedAt,
-      streamStartedAt: record.streamStartedAt,
-      clientRequestId: record.clientRequestId,
+    // 服务端串行征求确认，回放时旧卡片不能阻塞下一次补读。
+    this.pendingToolTimings = {
+      [record.callId]: { receivedAt, appendedAt, streamStartedAt: record.streamStartedAt, clientRequestId: record.clientRequestId },
     }
     this.debugLog('[useStreamingChat] tool_pending appended', {
       callId: record.callId,
@@ -204,6 +202,11 @@ export class StreamingUiSession {
   // 等待用户选择时无须补读，提交后立即恢复进度检查。
   waitingForDecision(): boolean {
     return Object.keys(this.pendingToolTimings).some(id => !this.confirmingToolCalls.has(id))
+  }
+
+  // 批量执行结果可能晚到，不再显示已提交的确认按钮。
+  isSubmitted(callId: string): boolean {
+    return this.confirmingToolCalls.has(callId)
   }
 
   // 用于提交工具确认并处理重复点击与可恢复 session。

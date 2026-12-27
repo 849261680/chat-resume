@@ -42,6 +42,8 @@ export default function SkillsPreview({ data, renderLines, templateStyle = 'clas
       {/* 每个技能类别作为独立的行 */}
       {data.map((group, categoryIndex) => {
         const lineIndex = categoryIndex + 1
+        const label = (group.category || '').trim().replace(/[:：]$/, '').trim()
+        const showLabel = label && label.toLowerCase() !== t('skills').trim().toLowerCase()
         const isFormal = templateStyle === 'formal'
         const isEmerald = templateStyle === 'emerald'
         return shouldRenderLine(lineIndex) ? (
@@ -53,7 +55,7 @@ export default function SkillsPreview({ data, renderLines, templateStyle = 'clas
               style={{ marginBottom: 'calc(var(--spacing-scale, 1) * 8px)', paddingLeft: 18, lineHeight: isEmerald ? 'var(--resume-emerald-line-height)' : 'var(--resume-formal-line-height)' }}
             >
               <li>
-                <span className="font-semibold">{group.category}：</span>
+                {showLabel && <span className="font-semibold">{label}：</span>}
                 {(group.items || []).join(isEmerald ? '、 ' : '、')}
               </li>
             </ul>
@@ -64,9 +66,7 @@ export default function SkillsPreview({ data, renderLines, templateStyle = 'clas
               className="flex flex-wrap items-center gap-2 text-sm text-gray-700"
               style={{ marginBottom: 'calc(var(--spacing-scale, 1) * 6px)' }}
             >
-              <span className="font-semibold text-gray-800 flex-shrink-0">
-                {group.category}
-              </span>
+              {showLabel && <span className="font-semibold text-gray-800 flex-shrink-0">{label}</span>}
               <div className="flex flex-wrap items-center gap-1.5">
                 {(group.items || []).map((skill, index) => (
                   <span

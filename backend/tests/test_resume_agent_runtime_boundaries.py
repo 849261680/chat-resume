@@ -2231,7 +2231,13 @@ async def test_resume_tool_execution_stage_allows_resultless_bullet_confirmation
 
 
 @pytest.mark.asyncio
-async def test_resume_tool_execution_stage_returns_feedback_on_rejection():
+@pytest.mark.parametrize(("locale", "feedback", "notice"), [
+    ("zh", "补充量化结果，不要只写高并发", "已收到反馈，我会重新生成修改。"),
+    ("zh", "", "已取消这处修改。"),
+    ("en", "Keep the original scope", "I'll revise this edit using your feedback."),
+    ("en", "", "This change was rejected."),
+])
+async def test_resume_tool_execution_stage_returns_feedback_on_rejection(locale, feedback, notice):
     """用于验证用户反馈会作为可恢复工具结果交还给 Agent。"""
     agent = ResumeAgent()
     stage = ResumeToolExecutionStage()
@@ -2248,7 +2254,7 @@ async def test_resume_tool_execution_stage_returns_feedback_on_rejection():
     confirmation_queue: asyncio.Queue[object] = asyncio.Queue()
     confirmation_queue.put_nowait({
         "confirmed": False,
-        "feedback": "补充量化结果，不要只写高并发",
+        "feedback": feedback,
     })
     event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     stream_state = {
@@ -2273,6 +2279,7 @@ async def test_resume_tool_execution_stage_returns_feedback_on_rejection():
         },
         context={
             "resume_content": resume,
+            "locale": locale,
             "allowed_sections": {"work_experience"},
             "user_message": "这个后台服务实际支撑高并发场景",
         },
@@ -2288,11 +2295,12 @@ async def test_resume_tool_execution_stage_returns_feedback_on_rejection():
         events.append(event_queue.get_nowait())
 
     assert result.details["success"] is False
-    assert result.details["feedback"] == "补充量化结果，不要只写高并发"
-    assert "补充量化结果" in result.details["error"]
+    if feedback:
+        assert result.details["feedback"] == feedback
+        assert feedback in result.details["error"]
     assert resume["work_experience"][0]["highlights"][0]["text"] == "维护多个后台服务"
     assert any(event.get("tool_rejected") for event in events)
-    assert any(event.get("content") == "已收到反馈，我会重新生成修改。" for event in events)
+    assert any(event.get("content") == notice for event in events)
 
 
 @pytest.mark.asyncio

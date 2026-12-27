@@ -32,6 +32,8 @@ export function AgentStreamEventList({
   onRetryToolWithFeedback,
 }: AgentStreamEventListProps) {
   const t = useTranslations('resume.editor')
+  const locale = useLocale()
+  const rejected = new Set(events.flatMap(e => e.type === 'tool_rejected' ? [e.callId] : []))
   return events.map((event, index) => {
     if (event.type === 'tool_pending') {
       return renderPendingEvent({
@@ -57,9 +59,18 @@ export function AgentStreamEventList({
       return renderDecisionEvent(event, events, index)
     }
     if (event.type === 'tool_call' || event.type === 'tool_result' || event.type === 'tool_failed') {
+      // Older saved conversations may contain a success row alongside the rejection.
+      if (event.type === 'tool_result' && event.callId && rejected.has(event.callId)) return null
       return <AgentToolActivity key={index} event={event} live={mode === 'live'} />
     }
     if (event.type === 'user_input_request') return null
+    // Old sessions stored a Chinese server notice concatenated with the agent reply.
+    if (locale === 'en' && mode === 'history' && events[index - 1]?.type === 'tool_rejected') {
+      const content = event.content
+        .replace(/^已取消这处修改。\s*/, 'This change was rejected. ')
+        .replace(/^已收到反馈，我会重新生成修改。\s*/, "I'll revise this edit using your feedback. ")
+      return renderTextEvent({ ...event, content }, index, mode, events.length)
+    }
     return renderTextEvent(event, index, mode, events.length)
   })
 }

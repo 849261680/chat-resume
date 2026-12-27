@@ -497,6 +497,11 @@ function reduceToolDecision(
   data: Record<string, unknown>,
 ): StreamProtocolReduction {
   const events = state.events.flatMap((event) => {
+    // The rejected diff already carries the decision. Drop its running or completed row.
+    const activity = event.type === 'tool_call' || event.type === 'tool_result'
+    if (decision.type === 'tool_rejected' && activity && event.callId === decision.callId) {
+      return []
+    }
     if (event.type === 'tool_call' && event.callId === decision.callId) {
       return [{
         type: 'tool_result' as const,

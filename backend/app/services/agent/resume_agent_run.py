@@ -245,6 +245,7 @@ class ResumeAgentRunOrchestrator:
         )
 
         latest_resume_content = None
+        saved_content = original_resume
         confirmed = failed = False
         async for event in self._run_harness_stream(
             harness=harness,
@@ -262,6 +263,16 @@ class ResumeAgentRunOrchestrator:
                 event,
                 latest_resume_content,
             )
+            # A reload while the next decision is pending must see the accepted edit.
+            confirmed_content = event.get("resume_content")
+            if event.get("tool_confirmed") and isinstance(confirmed_content, dict):
+                snapshot = deepcopy(confirmed_content)
+                persistence.persist_resume_if_changed(
+                    resume_id=request.resume_id,
+                    latest_resume_content=snapshot,
+                    original_resume=saved_content,
+                )
+                saved_content = latest_resume_content = snapshot
             yield self._record_stream_event(
                 store,
                 session_id=session_id,
@@ -271,7 +282,7 @@ class ResumeAgentRunOrchestrator:
         persistence.persist_resume_if_changed(
             resume_id=request.resume_id,
             latest_resume_content=latest_resume_content,
-            original_resume=original_resume,
+            original_resume=saved_content,
         )
         persistence.sync_visibility_if_changed(
             resume=resume,

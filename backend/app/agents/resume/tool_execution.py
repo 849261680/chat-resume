@@ -35,6 +35,7 @@ from app.infra.config import settings
 from app.runtime.contracts import AgentDefinition, RuntimeEventCallback
 from app.runtime.tool_confirmation import ToolConfirmationPolicy
 from app.tools.resume.bullet_review import REVIEW_ERRORS, bullet_target
+from app.tools.resume.registry import normalize_resume_tool_input
 from app.types.stream import ResumeStreamEvent
 
 logger = logging.getLogger("app.agents.resume.runtime")
@@ -49,13 +50,18 @@ def _decision_notice(locale: str, feedback: str | None) -> str:
     return "已收到反馈，我会重新生成修改。" if feedback else "已取消这处修改。"
 
 
-def _rejection_message(context: dict[str, Any], edit: dict[str, Any], feedback: str | None) -> str:
+def _rejection_message(
+    context: dict[str, Any], tool_name: str, edit: dict[str, Any], feedback: str | None,
+) -> str:
     """Keep the latest correction scoped to the rejected edit for both approval paths."""
+    target = bullet_target(normalize_resume_tool_input(tool_name, edit))
     context["edit_feedback"] = feedback
-    context["feedback_target"] = bullet_target(edit)
+    context["feedback_target"] = target
     if feedback:
         return f"用户拒绝了此修改，并反馈：{feedback}"
-    return "用户拒绝了此修改"
+    if tool_name == "update_bullet" and all(target):
+        context.setdefault("declined_bullets", set()).add(target)
+    return "用户拒绝了此修改。保留原文，本轮禁止再次提议修改这一条。不要追问或换词重试。"
 
 
 class ResumeToolExecutionStage:
@@ -250,6 +256,10 @@ class ResumeToolExecutionStage:
             return True, None
         tool_call = preview["tool_call"]
         tool_input = preview["tool_input"]
+        # The SDK can prepare multiple proposals before the first decision arrives.
+        target = bullet_target(normalize_resume_tool_input(tool_name, tool_input))
+        if tool_name == "update_bullet" and target in context.get("declined_bullets", ()):
+            return False, REVIEW_ERRORS["declined"]
         preview_result = preview["tool_result"]
         await self.publish_visible_tool_call_once(
             call_id=call_id,
@@ -294,12 +304,12 @@ class ResumeToolExecutionStage:
         if confirmation_result.confirmed:
             SdkToolApprovalState(context).mark_approved(call_id)
             return True, None
-        rejected_error = _rejection_message(context, tool_input, confirmation_result.feedback)
+        rejected_error = _rejection_message(context, tool_name, tool_input, confirmation_result.feedback)
         rejected = {
             "success": False,
             "error": rejected_error,
             "feedback": confirmation_result.feedback,
-            "recoverable": True,
+            "recoverable": bool(confirmation_result.feedback),
         }
         await self.publish_rejected_tool(
             agent=agent,
@@ -495,12 +505,12 @@ class ResumeToolExecutionStage:
         )
         if confirmation_result.confirmed:
             return preview_result
-        rejected_error = _rejection_message(context, tool_input, confirmation_result.feedback)
+        rejected_error = _rejection_message(context, tool_name, tool_input, confirmation_result.feedback)
         rejected = {
             "success": False,
             "error": rejected_error,
             "feedback": confirmation_result.feedback,
-            "recoverable": True,
+            "recoverable": bool(confirmation_result.feedback),
         }
         await self.publish_rejected_tool(
             agent=agent,

@@ -64,15 +64,26 @@ export function AgentStreamEventList({
       return <AgentToolActivity key={index} event={event} live={mode === 'live'} />
     }
     if (event.type === 'user_input_request') return null
-    // Old sessions stored a Chinese server notice concatenated with the agent reply.
-    if (locale === 'en' && mode === 'history' && events[index - 1]?.type === 'tool_rejected') {
-      const content = event.content
-        .replace(/^已取消这处修改。\s*/, 'This change was rejected. ')
-        .replace(/^已收到反馈，我会重新生成修改。\s*/, "I'll revise this edit using your feedback. ")
-      return renderTextEvent({ ...event, content }, index, mode, events.length)
-    }
-    return renderTextEvent(event, index, mode, events.length)
+    const afterRejection = events[index - 1]?.type === 'tool_rejected'
+    const content = applicantMessage(event.content, locale, afterRejection)
+    return renderTextEvent({ ...event, content }, index, mode, events.length)
   })
+}
+
+// Keep plans and review reasons readable in both live and saved messages.
+function applicantMessage(text: string, locale: string, afterRejection: boolean): string {
+  if (afterRejection && locale === 'en') {
+    text = text
+      .replace(/^已取消这处修改。/, 'This change was rejected.')
+      .replace(/^已收到反馈，我会重新生成修改。/, "I'll revise this edit using your feedback.")
+      .replace(/^(This change was rejected\.|I'll revise this edit using your feedback\.)(?=\S)/, '$1 ')
+  }
+  return text
+    .replace(/^([^\n]{8,500})\n\s*\1(?=\s|$)/, '$1')
+    .replace(/^([^.!?。！？\n]{8,300}[.!?。！？])\s*\1/, '$1')
+    .replace(/(^|[.!?]\s+|\n)The (?:review )?tool (?:flagged|reported|noted) (?:that )?([a-z])/gi,
+      (_, prefix: string, initial: string) => prefix + initial.toUpperCase())
+    .replace(/(^|[。！？\n])工具(?:提示|指出|反馈)[：:]?/g, '$1')
 }
 
 // 用于压缩编辑页工具事件渲染状态。

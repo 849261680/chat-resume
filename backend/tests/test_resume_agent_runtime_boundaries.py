@@ -2266,6 +2266,13 @@ async def test_resume_tool_execution_stage_returns_feedback_on_rejection(locale,
     }
     executed_tools: list[dict[str, Any]] = []
 
+    context = {
+        "resume_content": resume,
+        "locale": locale,
+        "allowed_sections": {"work_experience"},
+        "user_message": "这个后台服务实际支撑高并发场景",
+    }
+
     result = await stage.execute_tool_result(
         agent=agent.definition,
         run_id="run_feedback_reject",
@@ -2277,12 +2284,7 @@ async def test_resume_tool_execution_stage_returns_feedback_on_rejection(locale,
             "bullet_id": "hl_1",
             "text": "维护多个后台服务，支撑高并发场景",
         },
-        context={
-            "resume_content": resume,
-            "locale": locale,
-            "allowed_sections": {"work_experience"},
-            "user_message": "这个后台服务实际支撑高并发场景",
-        },
+        context=context,
         confirmation_queue=confirmation_queue,
         event_queue=event_queue,
         event_callback=None,
@@ -2301,6 +2303,17 @@ async def test_resume_tool_execution_stage_returns_feedback_on_rejection(locale,
     assert resume["work_experience"][0]["highlights"][0]["text"] == "维护多个后台服务"
     assert any(event.get("tool_rejected") for event in events)
     assert any(event.get("content") == notice for event in events)
+    retry = execute_prepared_resume_tool_call(
+        tool_name="update_bullet",
+        tool_input={"section": "work_experience", "item_id": "work_1", "bullet_id": "hl_1",
+                    "text": "支撑高并发场景，维护多个后台服务"},
+        context={**context, "dry_run": True},
+    )
+    if feedback:
+        assert retry["result"]["success"]
+    else:
+        assert stage.is_hidden_preview_failure(retry)
+        assert retry["result"]["error"]["recoverable"] is False
 
 
 @pytest.mark.asyncio
@@ -2671,7 +2684,7 @@ async def test_resume_agent_loop_publishes_plan_before_mutation_tool():
     tool_index = event_types.index("tool_call")
 
     assert plan_index < tool_index
-    assert "调用 update_bullet" in events[plan_index]["content"]
+    assert "update_bullet" not in events[plan_index]["content"]
     assert events[tool_index]["call_id"] == "call_plan_1"
 
 
@@ -2917,3 +2930,35 @@ def test_english_tool_copy_checks_generated_fields_only():
     assert needs_english_retry("add_bullet", {"reason": "补充相关经验"})
     assert not needs_english_retry("add_bullet", {"text": "张三", "reason": "Improve clarity"})
     assert not needs_english_retry("ask_user", {"question": "Did you work at 北京大学?", "options": ["Yes", "No"]})
+
+
+@pytest.mark.asyncio
+async def test_rejection_skips_already_prepared_sdk_retry_until_next_user_turn():
+    """Declining the first card should skip a queued synonym, even with parameter aliases."""
+    agent = ResumeAgent()
+    stage = ResumeToolExecutionStage()
+    queue = asyncio.Queue()
+    queue.put_nowait(False)
+    queue.put_nowait(True)
+    state = _new_test_stream_state()
+    context = {"resume_content": {"work_experience": [{"id": "job", "highlights": [
+        {"id": "b", "text": "Partnered with product managers to investigate repeat purchases."},
+        {"id": "other", "text": "Prepared reports."},
+    ]}]}}
+    args: dict[str, Any] = dict(agent=agent.definition, run_id="review", tool_name="update_bullet",
+                                context=context, confirmation_queue=queue, event_queue=None,
+                                event_callback=None, executed_tools=[], stream_state=state)
+    first = {"section": "work", "item_id": "job", "highlight_id": "b",
+             "text": "Analyzed repeat purchases with product managers."}
+    retry = {"section": "work_experience", "item_id": "job", "bullet_id": "b",
+             "text": "Investigated repeat purchases with product managers."}
+    assert await stage.prepare_sdk_tool_approval(**args, call_id="one", tool_input=first)
+    assert await stage.prepare_sdk_tool_approval(**args, call_id="two", tool_input=retry)
+    assert not (await stage.handle_sdk_tool_approval(**args, call_id="one"))[0]
+    assert not (await stage.handle_sdk_tool_approval(**args, call_id="two"))[0]
+    assert queue.qsize() == 1
+    assert not await stage.prepare_sdk_tool_approval(**args, call_id="three", tool_input=retry)
+    other = {**retry, "bullet_id": "other", "text": "Prepared weekly reports."}
+    assert await stage.prepare_sdk_tool_approval(**args, call_id="four", tool_input=other)
+    _build_test_turn_inputs(agent, user_message="Try again", context=context, state=_new_test_stream_state())
+    assert await stage.prepare_sdk_tool_approval(**args, call_id="five", tool_input=retry)

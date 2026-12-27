@@ -139,3 +139,39 @@ def test_separate_actions_do_not_establish_shared_impact():
     assert propose(source, inferred, "Both actions together cut reporting time.") == "accept"
     assert propose("Flagged discrepancies for store managers.",
                    "Flagged discrepancies to help store managers correct stock levels.") == "unsupported"
+
+
+def test_preserve_meaningful_reordering_but_skip_mid_sentence_synonyms():
+    """Reproduce the applicant's unchanged collaboration and analysis scope."""
+    source = "Partnered with product managers to investigate repeat purchases using cohort analysis."
+    assert propose(source, source.replace("investigate", "analyze")) == "no_gain"
+    assert propose(source, "Analyzed repeat purchases using cohort analysis, partnering with product managers.") == "accept"
+    assert propose("与产品经理研究复购", "与产品经理分析复购") == "no_gain"
+
+
+def test_metric_position_uses_first_clause_of_each_original_bullet():
+    """Give the model a location check, keeping scope counts distinct from outcomes."""
+    from app.agents.resume.agent import ResumeAgent
+
+    intro = "Built a Tableau dashboard and automated a recurring report with Python."
+    result = "Reporting time fell from 6 hours to 2 hours per week."
+    bullets = [{"id": "late", "text": f"{intro} {result}"},
+               {"id": "early", "text": f"{result} {intro}"},
+               {"id": "scope", "text": "Used SQL for 12 stores."},
+               {"id": "mixed", "text": "覆盖12家门店，盘点耗时从5小时降至2小时。"}]
+    agent = ResumeAgent().definition
+    context = agent.prompt_context_builder({"resume_content": {
+        "work_experience": [{"id": "job", "highlights": bullets}]}})
+    prompt = agent.prompt_spec.render(**context)
+    assert "job/late：量化变化未前置" in prompt
+    assert "job/mixed：量化变化未前置" in prompt
+    assert "job/early：量化变化未前置" not in prompt
+    assert "job/scope：量化变化" not in prompt
+
+
+def test_reject_internal_process_as_the_applicant_reason():
+    """Review explanations must describe the edit itself, including on retry."""
+    original = "Automated reporting. Time fell from 6 hours to 2 hours."
+    revised = "Time fell from 6 hours to 2 hours. Automated reporting."
+    assert propose(original, revised, reason="The tool flagged the original wording.") == "internal_reason"
+    assert propose(original, revised, reason="Show the reduction in reporting time first.") == "accept"

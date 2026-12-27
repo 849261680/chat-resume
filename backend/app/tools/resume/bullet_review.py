@@ -7,6 +7,8 @@ from typing import Any
 from .shared import find_item
 
 REVIEW_ERRORS = {
+    "internal_reason": "只说明简历中的事实、改动和求职价值，不提内部检查或工具。",
+    "declined": "用户已拒绝修改这条经历。保留原文，本轮不要重试或追问。",
     "numbers": "保留原文数字、量级和单位，不能擅自换算。无法改善时保留原文。",
     "unsupported": "该经历缺少新增事实的依据。去掉推断，分句陈述已有成果和独立动作，不推测受众、用途或因果。必要时用 ask_user 核实。",
     "misleading_reason": "理由说成果前置，但量化成果仍在后半句。先写结果，再交代方法，确保理由和实际改动相符。",
@@ -107,9 +109,6 @@ def _cosmetic(before: str, after: str) -> bool:
     left, right = _core(before), _core(after)
     if left == right:
         return True
-    verbs = r"^(?:调查|分析|研究|investigated|analyzed|analysed|reduced|cut)"
-    if re.match(verbs, left) and re.match(verbs, right) and re.sub(verbs, "", left) == re.sub(verbs, "", right):
-        return True
     if not re.match(r"^(?:reduced|cut)\b", before) or not re.match(r"^(?:reduced|cut)\b", after):
         return False
     return sorted(re.findall(r"\w+", before)[1:]) == sorted(re.findall(r"\w+", after)[1:])
@@ -117,6 +116,9 @@ def _cosmetic(before: str, after: str) -> bool:
 
 def _core(text: str) -> str:
     """Compare content independent of cosmetic additions."""
+    text = re.sub(r"\b(?:investigat|analy[sz])(e[ds]?|ing)\b", r"analyz\1", text)
+    text = re.sub(r"\b(?:reduced|cut)\b", "cut", text)
+    text = re.sub(r"调查|研究", "分析", text)
     words = re.sub(r"[^\w\s]", "", text).strip()
     return re.sub(r"\s", "", _FILLER.sub("", words))
 
@@ -126,16 +128,28 @@ def bullet_target(edit: dict[str, Any]) -> tuple[Any, Any, Any]:
     return edit.get("section"), edit.get("item_id"), edit.get("bullet_id")
 
 
+def has_late_result(text: str) -> bool:
+    """Locate quantified changes separately from unrelated counts in the first clause."""
+    change = r"下降|降低|降至|降到|减少|缩短|节省|提高|提升|增加|增长|\b(?:reduced|cut|decreased|fell|saved|increased|boosted|grew)\b"
+    clauses = re.split(r"(?<!\d),|,(?!\d)|[;。！？]|\.\s|\n", _normalize(text))
+    for index, clause in enumerate(clauses):
+        if _METRIC.search(clause) and re.search(change, clause):
+            return index > 0
+    return False
+
+
 def _misleading_reason(after: str, reason: str) -> bool:
     """Flag a claimed metric-first rewrite when the first clause still lacks a figure."""
     if not re.search(r"前置|放在开头|lead(?:ing)? with (?:the )?(?:result|metric|number)", reason):
         return False
     first = _METRIC.search(after)
-    return bool(first and re.search(r"[,;。]|\.\s", after[:first.start()]))
+    return has_late_result(after) or bool(first and re.search(r"[,;。]|\.\s", after[:first.start()]))
 
 
 def review_bullet(edit: dict[str, Any], context: dict[str, Any]) -> str | None:
     """Compare the proposed change only with the selected bullet and user evidence."""
+    if bullet_target(edit) in context.get("declined_bullets", ()):
+        return "declined"
     section, item_id, bullet_id = bullet_target(edit)
     items, index = find_item(context.get("resume_content") or {}, section, item_id)
     if items is None or index is None:
@@ -156,7 +170,10 @@ def review_bullet(edit: dict[str, Any], context: dict[str, Any]) -> str | None:
         return issue
     if _cosmetic(before, after) and not re.search(r"标点|大小写|格式|punctuation|capitaliz|formatting", user):
         return "no_gain"
-    if _misleading_reason(after, _normalize(str(edit.get("reason") or ""))):
+    reason = _normalize(str(edit.get("reason") or ""))
+    if re.search(r"\bthe (?:review )?tool (?:flagged|reported|noted)\b|\bupdate_bullet\b|工具(?:提示|反馈|指出)|质量门禁", reason):
+        return "internal_reason"
+    if _misleading_reason(after, reason):
         return "misleading_reason"
     evidence = f"{before}\n{user}"
     if _unverified_audience(after, evidence) or _unverified_joint_impact(before, after, user):

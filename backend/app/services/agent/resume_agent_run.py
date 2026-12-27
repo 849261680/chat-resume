@@ -52,6 +52,19 @@ class ResumeAgentStreamInput:
     is_interview: bool = False
     locale: str = "zh"
 
+    def agent_message(self) -> str:
+        """首轮优先交付可确认的改写，指令不写入聊天记录。"""
+        if self.client_request_id != "ai_first_analysis":
+            return self.message
+        return (
+            f"{self.message}\nBriefly identify up to three role-fit gaps. "
+            "Before requesting missing evidence, choose the most relevant existing accomplishment. "
+            "Call update_bullet once to propose a concrete, useful rewrite for approval before asking "
+            "any follow-up question. Preserve all supplied facts and numbers. Never add unsupported "
+            "skills, outcomes or recommendations. If no grounded edit is possible, ask one question instead. "
+            f"Reply in {'English' if self.locale == 'en' else 'Chinese'}, including questions and edits."
+        )
+
 
 class ResumeAgentRunOrchestrator:
     """用于把一次 Resume Agent 运行的 session、事件和持久化收敛到同一 Module。"""
@@ -299,7 +312,7 @@ class ResumeAgentRunOrchestrator:
             session_id=session_id,
             agent=self.agent_factory(),
             locale=request.locale,
-            user_message=request.message,
+            user_message=request.agent_message(),
             resume_content=resume_content,
             conversation_history=conversation_history,
             confirmation_queue=confirmation_queue,

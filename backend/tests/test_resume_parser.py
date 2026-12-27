@@ -530,3 +530,29 @@ class TestCreateFallbackResult(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_work_import_retains_source_bullets_and_locations(tmp_path):
+    """Keep Word bullets even when the model collapses a whole job into one line."""
+    from docx import Document
+    from app.services.domain.file_service import FileService
+
+    doc = Document()
+    doc.add_paragraph("Northwind | Seattle, WA | 2024 – Present")
+    bullets = ["Reported on 12 stores.", "Built a dashboard. Cut time from 6 to 2 hours.", "Reviewed cohorts."]
+    for bullet in bullets:
+        doc.add_paragraph(bullet, style="List Bullet")
+    path = tmp_path / "resume.docx"
+    doc.save(path)
+    source = FileService().extract_text_from_docx(str(path))
+    assert source.count("• ") == 3
+    parser = _parser()
+    result = parser._validate_and_enhance({"work_experience": [
+        {"company": "Northwind", "location": "Seattle, WA", "description": " ".join(bullets)},
+        {"company": "Cedar", "location": "Tacoma, WA", "highlights": ["Reviewed returns.", "Presented results."]},
+    ]}, source)
+    first, second = ResumeContent.model_validate(result).work_experience
+    assert [h.text for h in first.highlights] == bullets
+    assert [h.text for h in second.highlights] == ["Reviewed returns.", "Presented results."]
+    assert (first.location, second.location) == ("Seattle, WA", "Tacoma, WA")
+    assert '"location"' in parser._create_prompt(source)

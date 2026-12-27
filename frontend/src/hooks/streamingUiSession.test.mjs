@@ -120,6 +120,23 @@ test('failed confirmation releases its lock for a manual retry', async () => {
   const decision = { callId: 'c', confirmed: true, source: 'test' }
   const fail = { async confirmTool() { throw new Error('offline') } }
   await assert.rejects(session.confirmTool(fail, decision), /offline/)
+  assert.equal(session.isSubmitted('c'), false)
   const client = { async confirmTool() { return { ok: true } } }
   assert.equal((await session.confirmTool(client, decision)).status, 'ok')
+  assert.equal(session.isSubmitted('c'), true)
+  assert.equal(session.isSubmitted('next'), false)
+})
+
+// A reloaded tab follows the session from event zero, including earlier approvals.
+test('replayed approvals do not block polling after confirming the restored card', async () => {
+  const session = createStreamingUiSession({ requestPaint: () => {} })
+  session.setSessionId('s')
+  await session.confirmTool({ async confirmTool() { return { ok: true } } },
+    {callId: 'second', confirmed: true, source: 'test'})
+  for (const callId of ['first', 'second']) {
+    session.recordPendingTool({callId, previousEvents: [], eventsAfter: []})
+  }
+  assert.equal(session.waitingForDecision(), false)
+  session.recordPendingTool({callId: 'third', previousEvents: [], eventsAfter: []})
+  assert.equal(session.waitingForDecision(), true)
 })

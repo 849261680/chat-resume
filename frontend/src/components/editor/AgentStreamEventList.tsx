@@ -158,7 +158,7 @@ function renderPendingEvent({
   }
   return (
     <ToolPendingDiffCard
-      key={index}
+      key={event.callId}
       event={event}
       isActivePending={isActivePending}
       labels={labels}

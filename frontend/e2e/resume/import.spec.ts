@@ -132,8 +132,9 @@ test('English onboarding consumes one analysis across two reloads', async ({ pag
   await page.getByRole('button', { name: 'Start analysis' }).click()
   const response = await analysis
   expect(response.request().postDataJSON().locale).toBe('en')
-  expect(response.request().postDataJSON().message).toMatch(/^Analyze/)
-  expect(response.request().postDataJSON().message).toContain('Reply in English')
+  const summary = 'Review my fit for this role and suggest one resume edit.'
+  expect(response.request().postDataJSON().message).toBe(summary)
+  await expect(page.getByText(summary, { exact: true }).first()).toBeVisible()
   await response.finished()
   expect(page.url()).not.toContain('firstRun')
   await expect.poll(() => JSON.parse(inspect('usage', id)).length).toBe(2)

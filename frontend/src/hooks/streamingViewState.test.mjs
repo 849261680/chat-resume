@@ -69,3 +69,19 @@ test('streaming view patch yields before pending diff after matching tool call',
   assert.deepEqual(patch.streamEvents, events)
   assert.equal(patch.pendingToolCallId, 'call_1')
 })
+
+// Multiple SDK approvals can precede every execution result.
+test('each new approval replaces the previous controls without discarding protocol history', () => {
+  const events = []
+  for (const callId of ['one', 'two', 'three']) {
+    const protocolEvent = { type: 'tool_pending', callId, toolName: 'add_bullet' }
+    const previousEvents = [...events]
+    events.push(protocolEvent)
+    const patch = buildStreamingViewStatePatch({
+      data: {}, state: { events }, previousEvents, protocolEvent,
+    })
+    assert.deepEqual(patch.streamEvents.filter(e => e.type === 'tool_pending'), [protocolEvent])
+    assert.equal(patch.yieldBeforeStreamEvents, false)
+  }
+  assert.equal(events.length, 3)
+})

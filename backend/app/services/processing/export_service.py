@@ -132,7 +132,7 @@ class ExportService:
                 doc.add_paragraph(str(text))
         sections = (
             ("education", "Education", "教育经历", ("school", "major", "degree")),
-            ("work_experience", "Experience", "工作经历", ("company", "position")),
+            ("work_experience", "Experience", "工作经历", ("company", "position", "location")),
             ("projects", "Projects", "项目经历", ("name", "role")),
             ("open_source", "Open source", "开源项目", ("name", "role")),
         )
@@ -268,6 +268,7 @@ class ExportService:
             subtitle = self._join_parts(
                 [
                     item.get("position", ""),
+                    item.get("location", ""),
                     item.get("duration", ""),
                 ]
             )

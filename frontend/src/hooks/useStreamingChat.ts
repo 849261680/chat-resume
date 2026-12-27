@@ -329,7 +329,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
                 setStreamEvents(viewPatch.previousEventsBeforeYield)
                 await waitForNextPaint()
               }
-              setStreamEvents(viewPatch.streamEvents)
+              setStreamEvents(viewPatch.streamEvents.filter(event =>
+                event.type !== 'tool_pending' || !uiSession.isSubmitted(event.callId)
+              ))
             }
           }
 
@@ -354,7 +356,17 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
   }
 
   // 用于处理stop流式。
-  const stopStreaming = () => {
+  const stopStreaming = async () => {
+    const sid = uiSession.sessionId()
+    if (sid) {
+      try {
+        await createStreamingClient().stopSession(sid)
+      } catch {
+        onError?.(t('stopFailed'))
+        return
+      }
+      if (sid !== uiSession.sessionId()) return
+    }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort()
     }
@@ -392,6 +404,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       return null
     })
     if (!result || !sid || sid !== uiSession.sessionId()) return
+    if (result.status === 'ok' || result.status === 'duplicate_response') {
+      setStreamEvents(events => events.filter(event => event.type !== 'tool_pending' || event.callId !== callId))
+    }
     // 重新打开的页面没有原始 SSE 连接，只读跟随已确认的会话。
     if (!abortControllerRef.current && ['ok', 'duplicate_response'].includes(result.status)) {
       await sendStreamingMessage('', [], false, sid)

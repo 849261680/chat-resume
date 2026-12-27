@@ -261,7 +261,8 @@ export default function ResumesPage() {
   const { plan, entitlements, failed, retry } = useEntitlements()
   const router = useRouter()
   const [mounted, setMounted] = useState(false)
-  const [uploadLoading, setUploadLoading] = useState(false)
+  const [uploadPhase, setUploadPhase] = useState<'uploadStart' | 'uploadParsing' | null>(null)
+  const uploadLoading = uploadPhase !== null
   const [resumes, setResumes] = useState<Resume[]>([])
   const [resumesLoading, setResumesLoading] = useState(true)
   const [creating, setCreating] = useState(false)
@@ -358,11 +359,10 @@ export default function ResumesPage() {
       toast.error(t('uploadSizeError'))
       return
     }
-    setUploadLoading(true)
+    setUploadPhase('uploadStart')
     try {
-      toast.loading(t('uploadStart'), { id: 'upload' })
       const job = await resumeApi.uploadResume(file)
-      toast.loading(t('uploadParsing'), { id: 'upload' })
+      setUploadPhase('uploadParsing')
       const resumeId = await waitForUploadJob(job.job_id)
       toast.success(t('uploadDone'), { id: 'upload' })
       router.push(`/resume/${resumeId}/edit?firstRun=1`)
@@ -373,7 +373,7 @@ export default function ResumesPage() {
         t('uploadFailed'),
       ), { id: 'upload' })
     } finally {
-      setUploadLoading(false)
+      setUploadPhase(null)
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
   }
@@ -492,6 +492,11 @@ export default function ResumesPage() {
         </aside>
 
       <main className="flex-1 overflow-y-auto px-8 py-7" style={{ backgroundColor: '#f9fafb' }}>
+        {uploadPhase && (
+          <div role="status" className="sticky top-0 z-10 mb-4 rounded-lg bg-blue-50 px-4 py-3 text-sm text-blue-900">
+            {t(uploadPhase)}
+          </div>
+        )}
         {resumesLoading ? (
           <div className="flex justify-center items-center py-20">
             <div

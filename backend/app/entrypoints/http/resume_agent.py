@@ -26,6 +26,7 @@ from app.services.agent import (
     ResumeAgentStreamInput,
     ResumeAgentStreamService,
 )
+from app.services.agent.approval_stream import ApprovalStream, stop_stream
 from app.services.entitlements import release_agent_message, reserve_agent_message
 from app.services.llm import ChatService
 from app.state import AgentSessionStore
@@ -168,13 +169,13 @@ async def chat_with_resume_stream(
             "client_request_id": stream_input.client_request_id or "-",
         },
     )
-    stream_service = ResumeAgentStreamService(db)
     last_event_id = request.headers.get("last-event-id") or request.headers.get(
         "Last-Event-ID"
     )
     replay_cursor = parse_sse_event_id(last_event_id)
 
     if replay_cursor is not None:
+        stream_service = ResumeAgentStreamService(db)
         session_id, after_sequence = replay_cursor
 
         async def replay_stream():
@@ -208,6 +209,17 @@ async def chat_with_resume_stream(
         first_message=chat_request.message if stream_input.client_request_id == "ai_first_analysis" else None,
     )
 
+    bind = db.get_bind()
+
+    async def run_agent():
+        """独立数据库会话随任务结束释放，刷新后不再依赖 HTTP 请求的连接。"""
+        with Session(bind=bind) as worker_db:
+            worker = ResumeAgentStreamService(worker_db)
+            async for event in worker.stream_events(stream_input):
+                if event.get("error"):
+                    release_agent_message(worker_db, usage_id)
+                yield event
+
     async def generate_stream():
         """用于生成简历 Agent 的流式响应。"""
         stream_started_at = perf_counter()
@@ -220,7 +232,7 @@ async def chat_with_resume_stream(
             message_chars=len(stream_input.message or ""),
             visible_module_count=len(stream_input.visible_modules),
         )
-        async for event in stream_service.stream_events(stream_input):
+        async for event in ApprovalStream(stream_input.user_id).forward(run_agent()):
             payload = public_resume_stream_event(event)
             event_id = payload.get("event_id")
             event_type = payload.get("event_type")
@@ -243,8 +255,6 @@ async def chat_with_resume_stream(
                     event_id=event_id or "-",
                     content_chars=len(str(payload.get("content") or "")),
                 )
-            if payload.get("error"):
-                release_agent_message(db, usage_id)
             if payload.get("done"):
                 log_stream_phase(
                     "stream_done",
@@ -324,6 +334,13 @@ async def get_pending_confirmation(
         user_id=current_user["id"],
         resume_id=resume_id,
     )
+
+
+@router.post("/chat/stop")
+async def stop_chat(request: ResumeSessionRequest, current_user: dict = Depends(get_current_user)):
+    """主动停止只作用于当前用户的运行，重复请求不泄露其他会话。"""
+    await stop_stream(current_user["id"], request.session_id)
+    return {"ok": True}
 
 
 @router.post("/chat/confirm-tool")

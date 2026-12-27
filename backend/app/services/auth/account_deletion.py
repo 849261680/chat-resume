@@ -16,6 +16,7 @@ from app.models.interview import InterviewSession, InterviewTurn
 from app.models.refresh_session import RefreshSession
 from app.models.resume import JobPost, OptimizationRecord, Resume, ResumeChatMessage, ResumeUploadJob
 from app.models.user import PasswordResetToken, ProviderIdentity, User
+from app.services.upload_recovery import expire_uploads
 from app.state.models import AgentEvent, AgentSession
 
 
@@ -81,6 +82,7 @@ def delete_account(db: Session, uid: int, credential: str) -> None:
     user = locked_account(db, uid)
     if not _verified(user, credential):
         raise HTTPException(403, "invalid_credential")
+    expire_uploads(db, uid)
     jobs = db.query(ResumeUploadJob).filter_by(user_id=uid)
     if jobs.filter(ResumeUploadJob.status.in_(["queued", "processing"])).first():
         raise HTTPException(409, "upload_in_progress")

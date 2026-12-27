@@ -5,7 +5,7 @@ import { useLocale } from 'next-intl'
 import { apiFetch } from '@/lib/httpClient'
 
 // Collect only a reply address and a plain text request.
-export default function SupportForm({ refund }: { refund: boolean }) {
+export default function SupportForm({ refund, initialMessage = '' }: { refund: boolean, initialMessage?: string }) {
   const zh = useLocale() === 'zh'
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
@@ -44,7 +44,7 @@ export default function SupportForm({ refund }: { refund: boolean }) {
       <input required className="input mt-2" type="email" name="email" autoComplete="email" maxLength={254} />
     </label>
     <label>{zh ? '问题描述' : 'Message'}
-      <textarea className="input mt-2 min-h-32" name="message" required maxLength={2000} />
+      <textarea className="input mt-2 min-h-32" name="message" defaultValue={initialMessage} required maxLength={2000} />
     </label>
     <p className="text-sm text-slate-600">{zh ? '请勿发送密码、验证码、完整银行卡号或简历。' :
       'Do not include passwords, verification codes, full card numbers or resumes.'}</p>

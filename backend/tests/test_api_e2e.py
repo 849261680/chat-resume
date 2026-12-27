@@ -2359,7 +2359,7 @@ class TestResumeUpload:
         status_body = status_response.json()
         assert status_body["status"] == "failed"
         assert status_body["resume_id"] is None
-        assert "parser exploded" in status_body["error"]
+        assert status_body["error"] == "upload_failed"
         assert deleted_paths == [saved_file_path]
 
     def test_upload_resume_job_status_is_user_scoped(self, monkeypatch):
@@ -5331,6 +5331,8 @@ class TestCreemBilling:
             return client.post(path + "/webhook", content=data, headers={"creem-signature": sig})
 
         assert client.post(path + "/webhook", json={}).status_code == 400
+        assert webhook("evt_early", "subscription.paid", {"id": "sub_unknown", "mode": "test"}).status_code == 503
+        assert client.post(path + "/subscriptions/ch_1/cancel").status_code == 409
         assert webhook("evt_mode", "subscription.paid", {**sub, "mode": "prod"}).status_code == 400
         # Delivery can precede checkout completion or arrive during an outage.
         assert webhook("evt_1", "subscription.paid", sub).status_code == 503
@@ -5393,3 +5395,206 @@ class TestCreemBilling:
         assert client.post(path + "/subscriptions/sub_1/cancel").status_code == 200
         assert webhook("evt_5", "subscription.paid", sub).status_code == 200
         assert client.get("/api/billing/entitlements").json()["plan"] == "free"
+
+
+def test_word_reading_order_and_legacy_format(tmp_path):
+    """Preserve nested tables, merged cells and body order before AI parsing."""
+    from docx import Document
+    from app.services.domain.file_service import FileService
+    from app.services.errors import ServiceValidationError
+
+    doc = Document()
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "工作经历"
+    table.cell(1, 0).text = "Company"
+    table.cell(1, 1).add_table(rows=1, cols=1).cell(0, 0).text = "2025"
+    path = str(tmp_path / "cv.docx")
+    doc.save(path)
+    service = FileService()
+    assert service.extract_text_from_docx(path).split() == ["工作经历", "Company", "2025"]
+    doc.add_paragraph("Skills")
+    doc.save(path)
+    assert service.extract_text_from_docx(path).split() == ["工作经历", "Company", "2025", "Skills"]
+    with pytest.raises(ServiceValidationError):
+        service.extract_text_from_file(path, "cv.doc")
+
+
+def test_abandoned_upload_recovery(client, tmp_path, monkeypatch):
+    """A dead worker cannot block deletion forever, while fresh work is protected."""
+    from app.infra.config import settings
+    from app.services.upload_recovery import expire_uploads
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    _register(client, "stale@example.org")
+    _login(client, "stale@example.org")
+    old = datetime.now(timezone.utc) - timedelta(days=7)
+    with _TestingSession() as db:
+        uid = db.query(User).one().id
+        for key, state in [("q", "queued"), ("p", "processing"), ("live", "processing")]:
+            path = tmp_path / key
+            path.write_text("synthetic")
+            db.add(ResumeUploadJob(id=key, user_id=uid, status=state, original_filename="cv.txt",
+                file_path=str(path), created_at=old, updated_at=datetime.now(timezone.utc) if key=="live" else old))
+        db.commit()
+        assert expire_uploads(db) == 2
+        assert expire_uploads(db) == 0
+        assert (tmp_path / "live").exists() and not (tmp_path / "p").exists()
+        assert db.query(ResumeUploadJob).filter_by(status="failed").count() == 2
+    payload = {"confirmation": "DELETE", "credential": "password123"}
+    route = "/api/auth/delete-account"
+    assert client.post(route, json=payload).status_code == 409
+    with _TestingSession() as db:
+        db.query(ResumeUploadJob).filter_by(id="live").update({"updated_at": old})
+        db.commit()
+    assert client.post(route, json=payload).status_code == 200
+    assert not (tmp_path / "live").exists()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_without_return_visit(client, monkeypatch):
+    """A broken row must not prevent recovery of expired and paid orders."""
+    from app.entrypoints.http import creem as routes
+    from app.infra.config import settings
+    from app.runtime.payment_recovery import reconcile_batch
+
+    monkeypatch.setattr(settings, "CREEM_MODE", "test")
+    monkeypatch.setattr(settings, "CREEM_API_KEY", "creem_test_fixture")
+    monkeypatch.setattr(settings, "CREEM_WEBHOOK_SECRET", "fixture")
+    monkeypatch.setattr(settings, "CREEM_PRODUCT_ID", "prod_plus")
+
+    async def read(path, *, params):
+        """Return only provider-side fixture data."""
+        if path == "subscriptions":
+            return dict(id="sub_1", product="prod_plus", status="active",
+                current_period_end_date="2099-01-01T00:00:00Z",
+                last_transaction=dict(id="tr_1", amount_paid=1000, currency="USD", status="paid"))
+        key = params["checkout_id"]
+        if key == "ch_broken":
+            raise TimeoutError()
+        return dict(id=key, request_id=key, status="expired" if key=="ch_old" else "completed",
+                    subscription="sub_1")
+
+    monkeypatch.setattr(routes.creem, "request", read)
+    with _TestingSession() as db:
+        for key in ("ch_broken", "ch_old", "ch_paid"):
+            db.add(BillingSubscription(user_id=1, provider="creem", provider_subscription_id=key,
+                status="APPROVAL_PENDING", raw_payload=dict(mode="test", reference=key, product="prod_plus")))
+        db.commit()
+    await reconcile_batch(_TestingSession, 0)
+    with _TestingSession() as db:
+        rows = db.query(BillingSubscription).order_by(BillingSubscription.id).all()
+        assert [r.status for r in rows] == ["APPROVAL_PENDING", "EXPIRED", "ACTIVE"]
+        assert rows[-1].provider_subscription_id == "sub_1"
+
+
+@pytest.mark.asyncio
+async def test_payment_sweep_preserves_concurrent_changes(monkeypatch):
+    """Late replies must not revive cancelled orders or undo a newer webhook."""
+    from app.entrypoints.http import billing
+    from app.infra.config import settings
+    from app.runtime.payment_recovery import reconcile_batch
+    from app.services import creem
+
+    monkeypatch.setattr(creem, "mode", lambda: "test")
+    monkeypatch.setattr(settings, "PAYPAL_PLAN_ID", "P-TEST")
+
+    async def refresh(row):
+        """Simulate a successful cancellation during the provider round trip."""
+        with _TestingSession() as db:
+            db.query(BillingSubscription).filter_by(id=row.id).update({"status": "CANCELLED"})
+            db.commit()
+        row.status = "ACTIVE"
+
+    class PayPal:
+        """Simulate a newer webhook arriving during a PayPal read."""
+        async def get_subscription(self, *, subscription_id):
+            """Return the old state after a competing update."""
+            with _TestingSession() as db:
+                db.query(BillingSubscription).filter_by(provider_subscription_id="I-2").update({"status": "SUSPENDED"})
+                db.commit()
+            return dict(subscription_id=subscription_id, status="ACTIVE", raw_payload={"plan_id": "P-TEST"})
+
+    monkeypatch.setattr(creem, "refresh", refresh)
+    monkeypatch.setattr(billing, "PayPalBillingService", PayPal)
+    with _TestingSession() as db:
+        for key in ["sub_1", "I-2", "I-3"]:
+            db.add(BillingSubscription(user_id=1, provider="paypal" if key.startswith("I") else "creem",
+                provider_subscription_id=key, status="APPROVAL_PENDING", raw_payload={"mode": "test"}))
+        db.commit()
+    await reconcile_batch(_TestingSession, 0)
+    with _TestingSession() as db:
+        rows = db.query(BillingSubscription).order_by(BillingSubscription.id).all()
+        assert [r.status for r in rows] == ["CANCELLED", "SUSPENDED", "ACTIVE"]
+
+
+def test_empty_upload_is_not_sent_to_parser(client, tmp_path, monkeypatch):
+    """Reject legacy Word and fail empty input before any model call."""
+    from app.entrypoints.http import upload
+    from app.infra.config import settings
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(upload, "SessionLocal", _TestingSession)
+    monkeypatch.setattr(upload, "ResumeParser", lambda: pytest.fail("empty input sent to model"))
+    _register(client, "blank@example.org")
+    _login(client, "blank@example.org")
+    assert client.post("/api/upload/resume", files={"file": ("old.doc", b"doc")}).status_code == 400
+    result = client.post("/api/upload/resume", files={"file": ("blank.txt", b"  ")})
+    job = client.get("/api/upload/resume-jobs/" + result.json()["job_id"]).json()
+    assert job["status"] == "failed" and job["error"] == "upload_no_text"
+    assert not list(tmp_path.iterdir())
+
+
+def test_pending_checkout_exit_does_not_cancel_new_payment(client, monkeypatch):
+    """An exit request may release an expired session, never a newly paid one."""
+    from app.services import creem
+
+    async def sync(row):
+        """Represent the two terminal checkout outcomes."""
+        row.status = "EXPIRED" if row.provider_subscription_id == "ch_old" else "ACTIVE"
+
+    monkeypatch.setattr(creem, "refresh", sync)
+    _register(client, "pending-exit@example.org")
+    _login(client, "pending-exit@example.org")
+    with _TestingSession() as db:
+        uid = db.query(User).one().id
+        for key in ("ch_old", "ch_paid"):
+            db.add(BillingSubscription(user_id=uid, provider="creem", status="APPROVAL_PENDING",
+                                       provider_subscription_id=key))
+        db.commit()
+    path = "/api/billing/creem/subscriptions/"
+    assert client.post(path + "ch_old/cancel").json()["status"] == "EXPIRED"
+    assert client.post(path + "ch_paid/cancel").status_code == 409
+    with _TestingSession() as db:
+        assert db.query(BillingSubscription).filter_by(provider_subscription_id="ch_paid").one().status == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_abandoned_worker_cannot_publish_after_cleanup(tmp_path, monkeypatch):
+    """A late parser result must not create a resume after recovery."""
+    from app.entrypoints.http import upload
+    from app.infra.config import settings
+    from app.models.resume import Resume
+
+    async def delayed(self, text):
+        """Simulate recovery by a second worker during inference."""
+        with _TestingSession() as other:
+            other.query(ResumeUploadJob).filter_by(id="late").update({"status": "failed"})
+            other.commit()
+        return {"personal_info": {"name": "Synthetic"}}
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(upload, "SessionLocal", _TestingSession)
+    monkeypatch.setattr(upload.ResumeParser, "parse_resume_text_async", delayed)
+    path = tmp_path / "late.txt"
+    path.write_text("sample")
+    with _TestingSession() as db:
+        db.add(User(id=1, email="late@example.org"))
+        db.add(ResumeUploadJob(id="late", status="queued", user_id=1,
+                               original_filename="late.txt", file_path=str(path)))
+        db.commit()
+    await upload.process_resume_upload_job("late")
+    await upload.process_resume_upload_job("late")
+    with _TestingSession() as db:
+        assert not db.query(Resume).count()
+        assert db.query(ResumeUploadJob).one().status == "failed"
+        assert not path.exists()

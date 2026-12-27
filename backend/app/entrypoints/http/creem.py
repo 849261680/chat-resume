@@ -1,6 +1,7 @@
 """Creem subscription routes for the shared Plus plan."""
 import hmac
 import json
+import logging
 from typing import Literal
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from app.models.billing import BillingSubscription, BillingWebhookEvent
 from app.services import creem
 from app.services.auth.account_deletion import locked_account
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -81,7 +83,15 @@ async def cancel(key: str, current_user: dict = Depends(get_current_user), db: S
     """Cancel immediately only after Creem acknowledges the matching agreement."""
     row = owned(db, current_user["id"], key)
     if row.status == "APPROVAL_PENDING":
-        raise HTTPException(409, "checkout_pending")
+        # Never cancel a subscription that completed while the buyer was leaving.
+        await creem.refresh(row)
+        state = row.status
+        db.commit()
+        if state == "APPROVAL_PENDING":
+            raise HTTPException(409, "checkout_pending")
+        if state not in {"EXPIRED", "CANCELLED"}:
+            raise HTTPException(409, "subscription_updated")
+        return {"ok": True, "status": state}
     if row.status not in {"CANCELLED", "EXPIRED"}:
         result = await creem.request(f"subscriptions/{creem.identifier(key)}/cancel",
                                      body={"mode": "immediate", "onExecute": "cancel"})
@@ -150,7 +160,8 @@ async def webhook(request: Request, db: Session = Depends(get_db)):
         return {"ok": True}
     row = event_subscription(db, kind, obj)
     if not row:
-        return {"ok": True}
+        logger.warning("billing.creem.unmatched event_id=%s", eid)
+        raise HTTPException(503, "creem_subscription_not_linked")
     if db.query(BillingWebhookEvent).filter_by(provider="creem", event_id=eid).first():
         return {"ok": True}
     await creem.refresh(row, blocked_payment(kind, obj))

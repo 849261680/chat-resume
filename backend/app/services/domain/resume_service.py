@@ -42,7 +42,7 @@ class ResumeService:
         """用于查询某个用户拥有的全部简历。"""
         return self.db.query(Resume).filter(Resume.owner_id == owner_id).all()
 
-    def create(self, resume_create: ResumeCreate, owner_id: int) -> Resume:
+    def create(self, resume_create: ResumeCreate, owner_id: int, *, commit: bool = True) -> Resume:
         """用于创建新的简历记录。"""
         require_resume_slot(self.db, owner_id)
         resume = Resume(
@@ -57,8 +57,9 @@ class ResumeService:
             self.db.add(resume)
             self.db.flush()
             self._sync_resume_job_post(resume)
-            self.db.commit()
-            self.db.refresh(resume)
+            if commit:
+                self.db.commit()
+                self.db.refresh(resume)
             return resume
         except Exception as e:
             self.db.rollback()

@@ -1,6 +1,7 @@
 'use client'
 // 用于提供 app/[locale]/settings/page.tsx 模块。
 
+import SupportForm from '@/components/rights/SupportForm'
 import DeleteAccount from '@/components/rights/DeleteAccount'
 import { RightsLinks } from '@/components/rights/RightsPage'
 import { useState, useEffect } from 'react'
@@ -67,14 +68,19 @@ function AccountSettings({ user }: { user: User }) {
   const renderedPlans = usePlanCards(quote)
 
   useEffect(() => {
-    if (subscriptionStatus === 'REFUNDED' || subscriptionStatus === 'APPROVAL_PENDING') return
+    if (subscriptionStatus === 'APPROVAL_PENDING') {
+      setIsPlanPickerOpen(false)
+      if (new URLSearchParams(window.location.search).has('upgrade')) router.replace('/settings')
+      return
+    }
+    if (subscriptionStatus === 'REFUNDED') return
     if (currentPlan && new URLSearchParams(window.location.search).get('upgrade') === '1') {
       setOpenedFromUpgradeLink(true)
       const plus = new URLSearchParams(window.location.search).get('checkout') === 'plus'
       setPlanPickerStep(plus && currentPlan === 'free' ? 'checkout' : 'plans')
       setIsPlanPickerOpen(true)
     }
-  }, [currentPlan, subscriptionStatus])
+  }, [currentPlan, subscriptionStatus, router])
 
   // 取消会立即终止权益，确认后再提交并重新读取账户。
   const cancelSubscription = async () => {
@@ -228,6 +234,16 @@ function AccountSettings({ user }: { user: User }) {
               <p className="mt-1 text-sm text-gray-600">{t('settings.subscription.' + subscriptionStatus)}</p>
             )}
           </div>
+          {pendingCard && subscriptionId && (
+            <div className="w-full min-w-0 space-y-2 text-sm text-gray-700">
+              <p>{t('settings.pendingHelp')}</p>
+              <p className="break-all">{t('settings.checkoutReference', { id: subscriptionId })}</p>
+              <details>
+                <summary className="cursor-pointer text-blue-700 underline">{t('supportPayment')}</summary>
+                <SupportForm refund={false} initialMessage={t('settings.pendingRequest', { id: subscriptionId })} />
+              </details>
+            </div>
+          )}
           {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
           <div className="flex flex-wrap gap-4">
             {subscriptionId && !pendingCard && ['APPROVAL_PENDING', 'APPROVED', 'ACTIVE', 'PAYMENT_FAILED', 'REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (
@@ -236,6 +252,7 @@ function AccountSettings({ user }: { user: User }) {
                 {t('settings.cancelSubscription')}
               </button>
             )}
+            {pendingCard && <Link href="/resumes" className="text-blue-700 underline">{t('settings.leaveCheckout')}</Link>}
             {pendingCard && <button disabled={!creem || blocked} onClick={() => startCheckout('creem')}
               className="text-blue-700 underline disabled:opacity-50">{t('settings.resumeCheckout')}</button>}
             {!pendingCard && !['REFUNDED', 'SUSPENDED'].includes(subscriptionStatus ?? '') && (

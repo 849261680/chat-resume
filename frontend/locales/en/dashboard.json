@@ -1,7 +1,7 @@
 {
   "syncFailed": "Could not verify payment status. Try again.",
   "supportPayment": "Contact support",
-  "renewal": "Renews monthly until cancelled.",
+  "renewal": "Billed in USD. Renews monthly. Cancel anytime.",
   "priceRetry": "Price unavailable. Retry",
   "checkPending": "Check pending payment",
   "checkoutRetry": "Check your subscription and the latest price before retrying.",
@@ -23,15 +23,19 @@
   },
   "pricing": {
     "title": "Choose your plan",
-    "subtitle": "Choose a plan for editing and tailoring your resume.",
+    "subtitle": "Both plans let you edit, preview and export your resume as a PDF.",
+    "free": "Free",
+    "upgrade": "Upgrade now",
+    "period": "/ month",
+    "messageUsage": "Each new message to the resume assistant counts once. Confirming edits is free. Your limit resets on the first of each month at 00:00 UTC.",
     "plans": {
       "free": {
-        "tagline": "Start improving resumes",
-        "features": ["Up to 3 saved resumes", "10 AI messages and 2 distinct job descriptions per month", "Editing, preview and PDF export"]
+        "tagline": "Create a resume and try AI editing.",
+        "features": ["Up to 3 saved resumes", "10 AI messages per month", "Up to 2 target roles per month", "Paste job descriptions", "Export resumes as PDFs"]
       },
       "plus": {
-        "tagline": "Unlock more optimization",
-        "features": ["Unlimited resumes", "200 AI messages per month", "Unlimited target roles", "Job image recognition and PDF export"]
+        "tagline": "Tailor your resume to each role and apply faster.",
+        "features": ["Unlimited resumes", "200 AI messages per month", "Unlimited target roles", "Extract job descriptions from screenshots with AI", "Export resumes as PDFs"]
       }
     }
   },

@@ -9,12 +9,12 @@ import { useAuth, type User } from '@/lib/auth'
 import { Link, useRouter } from '@/i18n/navigation'
 import {
   ArrowLeftIcon,
-  CheckIcon,
   KeyIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline'
 import toast from 'react-hot-toast'
-import { useEntitlements, usePlanCards, usePrice } from '@/hooks/useEntitlements'
+import PlanCards from '@/components/ui/PlanCards'
+import { useEntitlements, usePrice } from '@/hooks/useEntitlements'
 import { billingApi, type BillingPlan } from '@/lib/api'
 import { apiFetch, handleApiResponse } from '@/lib/httpClient'
 import { useLocale, useTranslations } from 'next-intl'
@@ -67,7 +67,6 @@ function AccountSettings({ user }: { user: User }) {
   const t = useTranslations('dashboard')
   const common = useTranslations('common')
   const auth = useTranslations('auth')
-  const renderedPlans = usePlanCards(quote)
 
   useEffect(() => {
     if (pending) {
@@ -400,99 +399,15 @@ function AccountSettings({ user }: { user: User }) {
               </div>
 
               {failed && <button type="button" className="text-sm text-blue-700 underline" onClick={retry}>{common('errors.planRetry')}</button>}
-              <div className="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-2">
-                {renderedPlans.map(plan => {
-                  const isCurrent = currentPlan === plan.id
-                  const isPayable = plan.name === 'Plus'
-                  const hasUsdPrice = plan.price.startsWith('$')
-                  const buttonLabel = isCurrent
-                    ? common('status.currentPlan')
-                    : isPayable
-                      ? 'Plus'
-                      : common('status.free')
-
-                  return (
-                    <section
-                      key={plan.id}
-                      className="flex min-h-[500px] flex-col p-8"
-                      style={{
-                        border: isCurrent ? '2px solid #0a0b0d' : '1px solid rgba(91,97,110,0.2)',
-                        borderRadius: '24px',
-                        backgroundColor: '#ffffff',
-                      }}
-                    >
-                      <div className="flex items-start justify-between gap-4">
-                        <div>
-                          <h3 className="text-[32px] font-semibold" style={{ color: '#0a0b0d', lineHeight: '1.13' }}>
-                            {plan.name}
-                          </h3>
-                          <p className="mt-3 text-sm font-semibold" style={{ color: '#0a0b0d', lineHeight: '1.5' }}>
-                            {plan.tagline}
-                          </p>
-                        </div>
-                        {isCurrent && (
-                          <span className="rounded-full px-2.5 py-1 text-xs font-semibold leading-none" style={{ backgroundColor: '#eef0f3', color: '#5b616e' }}>
-                            {t('settings.current')}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="mt-9 flex items-end gap-2">
-                        {hasUsdPrice ? (
-                          <>
-                            <span className="mb-2 text-base" style={{ color: '#5b616e' }}>$</span>
-                            <span className="text-[64px] font-semibold leading-none" style={{ color: '#0a0b0d' }}>
-                              {plan.price.replace('$', '')}
-                            </span>
-                            <span className="mb-2 text-sm font-semibold" style={{ color: '#5b616e' }}>
-                              USD / mo
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-[32px] font-semibold leading-tight" style={{ color: '#0a0b0d' }}>
-                            {plan.price}
-                          </span>
-                        )}
-                      </div>
-
-                       {priceFailed && <button type="button" className="text-blue-700 underline" onClick={reloadPrice}>{t('priceRetry')}</button>}
-                    <button
-                        type="button"
-                        disabled={!quote || !isPayable || isCurrent || !currentPlan}
-                        onClick={isPayable ? () => setPlanPickerStep('checkout') : undefined}
-                        className="mt-8 w-full px-5 py-3 text-base font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-black disabled:cursor-not-allowed"
-                        style={{
-                          borderRadius: '56px',
-                          border: isCurrent ? '1px solid #0052ff' : isPayable ? '1px solid #0052ff' : '1px solid rgba(91,97,110,0.2)',
-                          backgroundColor: isCurrent ? '#0052ff' : isPayable ? '#0052ff' : '#ffffff',
-                          color: isCurrent ? '#ffffff' : isPayable ? '#ffffff' : '#0a0b0d',
-                        }}
-                        onMouseEnter={(event) => {
-                          if (event.currentTarget.disabled || !isPayable) return
-                          event.currentTarget.style.backgroundColor = '#578bfa'
-                          event.currentTarget.style.borderColor = '#578bfa'
-                        }}
-                        onMouseLeave={(event) => {
-                          if (!isPayable) return
-                          event.currentTarget.style.backgroundColor = '#0052ff'
-                          event.currentTarget.style.borderColor = '#0052ff'
-                        }}
-                      >
-                        {buttonLabel}
-                      </button>
-
-                      <div className="mt-8 space-y-4">
-                        {plan.features.map(feature => (
-                          <div key={feature} className="flex items-start gap-3 text-base" style={{ color: '#0a0b0d', lineHeight: '1.5' }}>
-                            <CheckIcon className="mt-1 h-4 w-4 flex-shrink-0" />
-                            <span>{feature}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  )
-                })}
-              </div>
+              <PlanCards
+                quote={quote}
+                priceFailed={priceFailed}
+                reloadPrice={reloadPrice}
+                currentPlan={currentPlan}
+                upgradeDisabled={!currentPlan}
+                onUpgrade={() => setPlanPickerStep('checkout')}
+                freeLabel={t('pricing.free')}
+              />
             </div>
           ) : (
             <div className="mx-auto max-w-5xl">

@@ -224,6 +224,7 @@ test('Creem checkout requires a verified price and a paid return', async ({ page
 
 test('Unverified PayPal order offers support and recheck without a second checkout', async ({ page }) => {
   await registerUser(page, uniqueEmail('review'))
+  await page.waitForURL('**/zh/dashboard', { timeout: 30000 })
   const pending = { provider: 'paypal', subscription_id: 'I-REVIEW', status: 'APPROVAL_PENDING', is_active: false }
   await page.route('**/api/billing/status', route => route.fulfill({ json: pending }))
   await page.route('**/api/billing/paypal/subscriptions/I-REVIEW/sync', route =>

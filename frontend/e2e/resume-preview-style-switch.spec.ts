@@ -1,5 +1,6 @@
 // 用于验证简历预览在切换模板时尺寸保持稳定。
 import { expect, test, type Page } from '@playwright/test'
+import { cookieDomain } from './helpers'
 import { SMART_FIT_TARGET_BOTTOM_GAP } from '../src/components/preview/hooks/smartFitCore'
 
 const authUser = {
@@ -44,8 +45,8 @@ async function mockEditorApis(page: Page, resume = buildResumeResponse()) {
     window.localStorage.setItem('auth_user', JSON.stringify(storedUser))
   }, authUser)
   await page.context().addCookies([
-    { name: 'refresh_token', value: 'test-refresh-token', domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
-    { name: 'NEXT_LOCALE', value: 'zh', domain: 'localhost', path: '/', sameSite: 'Lax' },
+    { name: 'refresh_token', value: 'test-refresh-token', domain: cookieDomain, path: '/', httpOnly: true, sameSite: 'Lax' },
+    { name: 'NEXT_LOCALE', value: 'zh', domain: cookieDomain, path: '/', sameSite: 'Lax' },
   ])
   await page.route('**/api/auth/me', async route => route.fulfill({ json: authUser }))
   await page.route('**/api/auth/refresh', async route => route.fulfill({ json: { token_type: 'bearer', user: authUser } }))
@@ -278,14 +279,14 @@ async function hasBoldPreviewLeadLabel(page: Page, label: string) {
 // 检查正式模板项目链接是否为单行而不是列表。
 async function getFormalProjectLinkShape(page: Page) {
   return page.evaluate(() => {
-    const linkText = 'Demo: https://chatresume.tech | GitHub: https://github.com/849261680/chat-resume'
+    const linkText = 'GitHub: https://github.com/849261680/chat-resume | 演示: https://chatresume.tech'
     const paragraphs = Array.from(document.querySelectorAll('#resume-export-content p'))
     const listItems = Array.from(document.querySelectorAll('#resume-export-content li'))
     const anchors = Array.from(document.querySelectorAll('#resume-export-content p a'))
     return {
       hasOneLineText: paragraphs.some((element) => element.textContent === linkText),
       listItemCount: listItems.filter((element) =>
-        element.textContent?.startsWith('Demo:') ||
+        element.textContent?.startsWith('演示:') ||
         element.textContent?.startsWith('GitHub:')
       ).length,
       hrefs: anchors.map((element) => (element as HTMLAnchorElement).href),

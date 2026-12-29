@@ -5,7 +5,7 @@
  */
 
 import { test, expect } from '@playwright/test'
-import { uniqueEmail, DEFAULT_PASSWORD, registerUser } from './helpers'
+import { apiBase, uniqueEmail, DEFAULT_PASSWORD, registerUser } from './helpers'
 
 // ── 注册 ──────────────────────────────────────────────────────────────────
 
@@ -14,7 +14,7 @@ test.describe('注册', () => {
     await page.goto('/zh/register')
     const googleLink = page.getByRole('link', { name: '使用谷歌登录' })
     await expect(googleLink).toBeVisible()
-    await expect(googleLink).toHaveAttribute('href', 'http://localhost:8000/api/auth/google/login')
+    await expect(googleLink).toHaveAttribute('href', `${apiBase}/api/auth/google/login`)
   })
 
   test('新用户注册成功后跳转到 dashboard', async ({ page }) => {
@@ -80,7 +80,7 @@ test.describe('Google OAuth 入口', () => {
     await page.goto('/zh/login')
     const googleLink = page.getByRole('link', { name: '使用谷歌登录' })
     await expect(googleLink).toBeVisible()
-    await expect(googleLink).toHaveAttribute('href', 'http://localhost:8000/api/auth/google/login')
+    await expect(googleLink).toHaveAttribute('href', `${apiBase}/api/auth/google/login`)
   })
 
   test('URL 中包含 oauth_error 时展示 Google 登录失败提示', async ({ page }) => {

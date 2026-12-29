@@ -23,6 +23,19 @@ test.describe('国际化路由', () => {
     await context.close()
   })
 
+  test('首次访问根路径时按 Accept-Language 权重选择英文站点', async ({ request }) => {
+    const response = await request.get('/', {
+      headers: {
+        'accept-language': 'en-US,en;q=0.9,zh-CN;q=0.8',
+      },
+      maxRedirects: 0,
+    })
+
+    expect(response.status()).toBeGreaterThanOrEqual(300)
+    expect(response.status()).toBeLessThan(400)
+    expect(response.headers()['location']).toMatch(/\/en(?:\/)?$/)
+  })
+
   test('用户可以手动切换语言并持久化选择', async ({ page, context }) => {
     await page.goto('/zh')
     const localeButton = page.getByRole('button', { name: 'Switch to English' })

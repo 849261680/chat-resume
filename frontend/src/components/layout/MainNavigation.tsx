@@ -29,7 +29,7 @@ export default function MainNavigation({ plan }: { plan?: Membership['plan'] }) 
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  const planName = plan ? t('status.' + plan) : '—'
+  const planName = plan === 'free' ? t('nav.freePlan') : plan ? t('status.' + plan) : '—'
 
   return (
     <header className="bg-white border-b" style={{ borderColor: 'rgba(91,97,110,0.15)' }}>

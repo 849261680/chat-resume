@@ -171,7 +171,9 @@
     "toolRunning": "Tool running",
     "toolResult": "Tool result",
     "toolFailed": "Tool failed",
-    "agentErrorPrefix": "Sorry, an error occurred: "
+    "savedReplyInterrupted": "Your edit was saved. The reply was interrupted. Send “Continue the analysis” to continue without accepting the edit again.",
+    "replyInterrupted": "The reply was interrupted. Please send your message again.",
+    "confirmationConflict": "This suggestion is out of date. Check the latest resume and request a new suggestion."
   },
   "sections": {
     "job": "Role",

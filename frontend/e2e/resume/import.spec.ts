@@ -241,3 +241,78 @@ test('保存请求在途时继续输入会基于成功返回的版本接续保�
   await expect(input).toHaveValue('Latest draft')
   checkRecord(id, 'Latest draft')
 })
+
+// 首轮确认后延迟续写，使已落库和整轮终止两个状态可分别观察。
+async function startContinuation(page: Page, mode: string) {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.goto('/en/resume/' + id + '/edit?firstRun=1')
+  await page.getByPlaceholder('Paste the job description (JD)...').fill('Built Python APIs. QA continuation ' + mode)
+  await page.getByRole('button', { name: 'Start analysis' }).click()
+  const accept = page.getByRole('button', { name: 'Accept change' })
+  await expect(accept).toBeEnabled({ timeout: 20000 })
+  if (mode === 'restore interrupt') await page.reload()
+  await accept.click({ timeout: 20000 })
+  await expect(page.locator('.preview-panel')).toContainText('Built Python APIs at Example Labs.')
+  return id
+}
+
+test('首轮确认后续写失败不会同时显示完成', async ({ page }) => {
+  const id = await startContinuation(page, 'interrupt')
+  await expect(page.getByPlaceholder('Type a message...')).toBeEnabled({ timeout: 15000 })
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+  await expect(page.getByText(/Your edit was saved/).first()).toBeVisible()
+  expect(JSON.parse(inspect('read', id)).work_experience[0].highlights).toHaveLength(1)
+})
+
+test('首轮确认后丢失终帧时回放失败，刷新后可以继续且不重复保存', async ({ page }) => {
+  const requests: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/confirm-tool')) requests.push('accept')
+    if (path.endsWith('/chat/stream') && request.method() === 'POST') {
+      requests.push(request.headers()['last-event-id'] ? 'replay' : 'start')
+    }
+  })
+  const id = await startContinuation(page, 'interrupt drop terminal')
+  const notice = page.getByText(/Your edit was saved/)
+  await expect(notice).toBeVisible({ timeout: 15000 })
+  expect(requests).toEqual(['start', 'accept', 'replay'])
+  const url = 'http://127.0.0.1:18080/api/resumes/' + id
+  const saved = await (await page.request.get(url)).json()
+  await page.reload()
+  await expect(notice).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Accept change' })).toHaveCount(0)
+  await page.getByPlaceholder('Type a message...').fill('Continue the analysis')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByTestId('resume-chat-messages')).toContainText('OrbitKit', { timeout: 15000 })
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+  expect(requests).toEqual(['start', 'accept', 'replay', 'start'])
+  expect((await (await page.request.get(url)).json()).revision).toBe(saved.revision)
+})
+
+test('首轮确认卡刷新后从只读事件中恢复续写失败', async ({ page }) => {
+  await startContinuation(page, 'restore interrupt')
+  await expect(page.getByText(/Your edit was saved/)).toBeVisible({ timeout: 15000 })
+  await expect(page.getByPlaceholder('Type a message...')).toBeEnabled()
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+})
+
+test('首轮确认成功后等到完整回复才显示完成', async ({ page }) => {
+  await startContinuation(page, 'success')
+  const success = page.getByText('First role optimization complete')
+  await expect(success).toHaveCount(0)
+  await expect(success).toBeVisible({ timeout: 15000 })
+  await expect(page.getByTestId('resume-chat-messages')).toContainText('OrbitKit')
+  await expect(page.getByText(/Your edit was saved/)).toHaveCount(0)
+})
+
+test('首轮确认后主动停止不显示成功或失败', async ({ page }) => {
+  const id = await startContinuation(page, 'stop early')
+  await page.getByRole('button', { name: 'Stop agent' }).click()
+  await expect(page.getByPlaceholder('Type a message...')).toBeEnabled()
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+  await expect(page.getByText(/Your edit was saved/)).toHaveCount(0)
+  expect(JSON.parse(inspect('read', id)).work_experience[0].highlights).toHaveLength(1)
+})

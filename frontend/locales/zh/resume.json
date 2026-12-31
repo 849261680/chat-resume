@@ -171,7 +171,9 @@
     "toolRunning": "工具运行中",
     "toolResult": "工具已完成",
     "toolFailed": "工具失败",
-    "agentErrorPrefix": "抱歉，发生了错误："
+    "savedReplyInterrupted": "已确认的修改已保存，但未收到完整回复。可发送“继续分析”接着聊，无需再次确认。",
+    "replyInterrupted": "回复中断，请重新发送消息。",
+    "confirmationConflict": "当前建议已失效，请核对简历最新版后重新生成建议。"
   },
   "sections": {
     "job": "岗位",

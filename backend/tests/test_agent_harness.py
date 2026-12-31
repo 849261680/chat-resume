@@ -303,6 +303,9 @@ class ResumeAgentHarnessTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(session)
         self.assertEqual(session.status, "cancelled")
         self.assertEqual(session.failed_reason, "user_cancelled")
+        terminal = store.list_stream_events(session_id)[-1].payload
+        self.assertTrue(terminal["done"] and terminal["cancelled"])
+        self.assertNotIn("error", terminal)
         self.assertEqual([event.get("content") for event in events], ["正在分析"])
         self.assertNotIn(
             "session_completed",

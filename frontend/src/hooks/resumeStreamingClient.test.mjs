@@ -178,3 +178,52 @@ test('a live terminal frame releases the stream without cancelling the response'
   await stream.return()
   assert.equal(cancelled, false)
 })
+
+// 两次 EOF 都没有终帧时需明确报错，不能重新启动模型。
+test('missing terminal event fails after one cursor replay', async () => {
+  const headers = []
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool',
+    async fetchImpl(url, init) {
+      headers.push(init.headers)
+      return streamResponse('id: s:1\ndata: {"tool_confirmed":true,"call_id":"edit"}\n')
+    },
+  })
+  const stream = client.stream({ resumeId: 7 })
+  await stream.next()
+  await assert.rejects(stream.next(), /interrupted/)
+  assert.equal(headers.length, 2)
+  assert.equal(headers[1]['Last-Event-ID'], 's:1')
+})
+
+test('a stale confirmation is not a duplicate success', async () => {
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool',
+    fetchImpl: async () => Response.json({ detail: 'stale' }, { status: 409 }),
+  })
+  await assert.rejects(client.confirmTool({ sessionId: 's', callId: 'c', confirmed: true }), { status: 409 })
+})
+
+// 丢弃断开连接留下的半行，只消费回放中完整的失败终帧。
+test('a broken read resumes from the saved tool without duplicating the edit', async () => {
+  let calls = 0
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool',
+    async fetchImpl(url, init) {
+      if (calls++) {
+        assert.equal(init.headers['Last-Event-ID'], 's:1')
+        return streamResponse('id: s:2\ndata: {"done":true,"error":"interrupted"}\n')
+      }
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('id: s:1\ndata: {"tool_confirmed":true,"call_id":"c"}\n\ndata: {"done":'))
+        },
+        pull(controller) { controller.error(new TypeError('connection lost')) },
+      }))
+    },
+  })
+  const frames = []
+  for await (const event of client.stream({ resumeId: 7 })) frames.push(event.data)
+  assert.deepEqual(frames, [{ tool_confirmed: true, call_id: 'c' }, { done: true, error: 'interrupted' }])
+  assert.equal(calls, 2)
+})

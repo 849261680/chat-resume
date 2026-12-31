@@ -119,6 +119,8 @@ class ResumeAgentHarness:
                 event_callback=event_callback,
                 **agent_kwargs,
             ):
+                if event.get("error"):
+                    raise RuntimeError(str(event["error"]))
                 latest_resume_content = self._record_resume_stream_event(
                     session_id=session_id,
                     event=event,
@@ -174,6 +176,10 @@ class ResumeAgentHarness:
             "cancelled",
             failed_reason="user_cancelled",
             clear_current_step=True,
+        )
+        self.session_store.append_stream_event(
+            session_id=session_id,
+            payload={"event_type": "done", "done": True, "cancelled": True},
         )
         self.session_store.append_event(
             session_id=session_id,

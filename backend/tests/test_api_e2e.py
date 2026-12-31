@@ -5924,3 +5924,42 @@ def test_parallel_resume_edits_require_fresh_revision(tmp_path, monkeypatch, leg
     assert retry.status_code == 200
     assert retry.json()["revision"] == 3
     engine.dispose()
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_saved_edit_survives_continuation_failure(client, monkeypatch, raises):
+    """异常和显式失败都必须留下可回放的唯一失败终帧。"""
+    from app.agents.resume.agent import ResumeAgent
+
+    async def stream(agent, **kwargs):
+        """模拟已确认修改后续写中断。"""
+        content = kwargs["resume_content"]
+        content["personal_info"]["name"] = "Saved"
+        yield {"tool_confirmed": True, "call_id": "edit", "resume_content": content}
+        if raises:
+            raise RuntimeError("private provider details")
+        yield {"error": "interrupted", "done": True}
+
+    monkeypatch.setattr(ResumeAgent, "optimize_stream", stream)
+    email = "continuation@example.com"
+    _register(client, email)
+    headers = _auth_headers(_login(client, email))
+    original = client.post("/api/resumes/", headers=headers, json={
+        "title": "original", "content": _empty_resume_content(),
+    }).json()
+    rid = original["id"]
+    response = client.post("/api/ai/chat/stream", headers=headers, json={"resume_id": rid, "message": "edit"})
+    events = _sse_events(response)
+    confirmed = next(e for e in events if e.get("tool_confirmed"))
+    replay = client.get("/api/ai/chat/stream-events", headers=headers, params={
+        "resume_id": rid, "cursor": confirmed["event_id"],
+    }).json()
+    assert len(replay) == 1 and replay[0]["done"] and replay[0]["error"]
+    assert replay[0]["event_id"] == events[-1]["event_id"]
+    assert "private provider details" not in response.text
+    with _TestingSession() as db:
+        assert db.query(AgentSession).one().status == "failed"
+        assert not db.query(AgentEvent).filter_by(event_type="session_completed").first()
+    latest = client.get(f"/api/resumes/{rid}", headers=headers).json()
+    assert latest["content"]["personal_info"]["name"] == "Saved"
+    assert latest["revision"] == original["revision"] + 1

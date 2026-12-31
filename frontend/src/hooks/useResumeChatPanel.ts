@@ -16,6 +16,8 @@ import { ChatMessage, StreamEvent, useStreamingChat } from '@/hooks/useStreaming
 
 interface UseResumeChatPanelOptions {
   resumeId: string
+  userId?: number
+  onFirstEditComplete: () => void
   visibleModules: string[]
   performAutoSave: () => Promise<void> | Promise<undefined> | undefined
   onResumeUpdate: (content: Record<string, unknown>) => void
@@ -28,12 +30,15 @@ interface UseResumeChatPanelOptions {
 // 用于封装简历聊天面板相关状态和行为。
 export function useResumeChatPanel({
   resumeId,
+  userId,
+  onFirstEditComplete,
   visibleModules,
   performAutoSave,
   onResumeUpdate,
   enabled,
 }: UseResumeChatPanelOptions) {
   const t = useTranslations('resume.editor')
+  const interruptionKey = userId ? `resume-reply:${userId}:${resumeId}` : null
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [isSending, setIsSending] = useState(false)
   const [isClearingMessages, setIsClearingMessages] = useState(false)
@@ -56,6 +61,22 @@ export function useResumeChatPanel({
   const replaceMessages = useCallback((nextMessages: ChatMessage[]) => {
     setMessages(nextMessages)
   }, [])
+
+  // 同一标签页刷新时只保留“已保存但未收到回复终帧”标记，不缓存简历或重发确认。
+  const markSavedEdit = useCallback((saved: boolean) => {
+    if (!interruptionKey) return
+    try {
+      if (saved) sessionStorage.setItem(interruptionKey, '1')
+      else sessionStorage.removeItem(interruptionKey)
+    } catch { /* 禁用浏览器存储时仍可正常使用当前页面。 */ }
+  }, [interruptionKey])
+
+  useEffect(() => {
+    if (!enabled || !interruptionKey) return
+    try {
+      if (sessionStorage.getItem(interruptionKey)) setApiError(t('savedReplyInterrupted'))
+    } catch { /* 无存储权限时跳过恢复。 */ }
+  }, [enabled, interruptionKey, t])
 
   const {
     isStreaming,
@@ -83,16 +104,8 @@ export function useResumeChatPanel({
         ])
       }
     },
-    // 用于处理on错误。
-    onError: (error) => {
-      setApiError(error)
-      appendMessage({
-        id: Date.now().toString(),
-        type: 'ai',
-        content: `${t('agentErrorPrefix')}${error}`,
-        timestamp: new Date(),
-      })
-    },
+    onError: setApiError,
+    onEditSaved: markSavedEdit,
     onResumeUpdate,
   })
 
@@ -220,13 +233,15 @@ export function useResumeChatPanel({
     setIsSending(true)
     setApiError(null)
     try {
-      await sendStreamingMessage(trimmedMessage, messages, first)
+      markSavedEdit(false)
+      const completedEdit = await sendStreamingMessage(trimmedMessage, messages, first)
+      if (first && completedEdit) onFirstEditComplete()
     } catch {
       setApiError(t('chatSendError'))
     } finally {
       setIsSending(false)
     }
-  }, [appendMessage, isSending, isStreaming, messages, performAutoSave, resumeId, sendStreamingMessage])
+  }, [appendMessage, isSending, isStreaming, messages, performAutoSave, resumeId, sendStreamingMessage, markSavedEdit, onFirstEditComplete])
 
   /**
    * 把选中的简历上下文和用户输入合并成发送给 Agent 的消息。
@@ -256,6 +271,7 @@ export function useResumeChatPanel({
     try {
       setIsClearingMessages(true)
       await chatHistoryApi.clearMessages(parseInt(resumeId, 10))
+      markSavedEdit(false)
       replaceMessages([])
       setApiError(null)
       toast.success(t('clearSuccess'))

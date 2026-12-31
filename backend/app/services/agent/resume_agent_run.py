@@ -215,15 +215,22 @@ class ResumeAgentRunOrchestrator:
                 ):
                     yield event
             except HTTPException as exc:
-                error = stream_error_event(str(exc.detail))
-                if exc.status_code == 409:
-                    store = AgentSessionStore(self.db)
-                    store.update_status(session_id, "failed", failed_reason=str(exc.detail))
-                    error = self._record_stream_event(store, session_id=session_id, event=error)
-                yield error
-            except Exception as exc:
+                yield self._record_stream_failure(session_id, str(exc.detail))
+            except Exception:
                 logger.exception("Resume agent stream failed")
-                yield stream_error_event(f"AI服务暂时不可用: {exc}")
+                yield self._record_stream_failure(session_id, "AI服务暂时不可用，请稍后重试。")
+
+    def _record_stream_failure(self, session_id: str, message: str) -> ResumeStreamEvent:
+        """保留已提交的修改，让实时连接与回放读到同一条失败终帧。"""
+        self.db.rollback()
+        error = stream_error_event(message)
+        store = AgentSessionStore(self.db)
+        session = store.get_session(session_id)
+        if not session:
+            return error
+        if session.status != "failed":
+            store.update_status(session_id, "failed", failed_reason=message)
+        return self._record_stream_event(store, session_id=session_id, event=error)
 
     async def _run_stream(
         self,
@@ -260,7 +267,7 @@ class ResumeAgentRunOrchestrator:
 
         latest_resume_content = None
         saved_content = original_resume
-        confirmed = failed = False
+        confirmed = False
         async for event in self._run_harness_stream(
             harness=harness,
             resume_service=resume_service,
@@ -272,7 +279,6 @@ class ResumeAgentRunOrchestrator:
             if event.get("internal_only"):
                 continue
             confirmed |= bool(event.get("tool_confirmed"))
-            failed |= bool(event.get("error"))
             latest_resume_content = self._latest_resume_content(
                 event,
                 latest_resume_content,
@@ -315,7 +321,7 @@ class ResumeAgentRunOrchestrator:
             latest_resume_content=latest_resume_content,
         )
         from app.services.resume_progress import fingerprint
-        if not failed and (confirmed or request.client_request_id == "ai_first_analysis"):
+        if confirmed or request.client_request_id == "ai_first_analysis":
             self.db.refresh(resume)
             digest = fingerprint(resume.content or {})
             if confirmed and resume.revision == revision and digest != fingerprint(original_resume):

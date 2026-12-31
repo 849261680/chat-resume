@@ -198,7 +198,7 @@ function buildProjectStoryRequest(hasJd: boolean) {
 export default function ResumeEditPage() {
   const params = useParams()
   const router = useRouter()
-  const { isAuthenticated, isLoading } = useAuth()
+  const { isAuthenticated, isLoading, user } = useAuth()
   const locale = useLocale() as AppLocale
   const [panel, setPanel] = useState<'edit' | 'preview' | 'chat'>('edit')
   const [mounted, setMounted] = useState(false)
@@ -280,6 +280,8 @@ export default function ResumeEditPage() {
     sendMessageWithContext,
   } = useResumeChatPanel({
     resumeId,
+    userId: user?.id,
+    onFirstEditComplete: () => setFirstRunPhase('done'),
     visibleModules: Array.from(layoutConfig.visibleModules),
     performAutoSave,
     // 用于处理on简历update。
@@ -370,10 +372,8 @@ export default function ResumeEditPage() {
   }, [firstRunPhase, isSending, isStreaming, sendMessageWithContext, t])
 
   useEffect(() => {
-    if (firstRunPhase !== 'analyzing') return
-    const hasConfirmed = streamEvents.some(e => e.type === 'tool_confirmed')
-    if (hasConfirmed) setFirstRunPhase('done')
-  }, [streamEvents, firstRunPhase])
+    if (firstRunPhase === 'done' && (isStreaming || apiError)) setFirstRunPhase(null)
+  }, [isStreaming, apiError, firstRunPhase])
 
   const latestPendingCallId = streamEvents.reduce<string | null>(
     (latest, event) => (event.type === 'tool_pending' ? event.callId : latest),
@@ -999,7 +999,7 @@ export default function ResumeEditPage() {
         </div>
       )}
 
-      {firstRunPhase === 'done' && (
+      {firstRunPhase === 'done' && !apiError && !isStreaming && (
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}

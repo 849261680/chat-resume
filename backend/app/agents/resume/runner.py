@@ -179,6 +179,9 @@ class ResumeAgentRunner:
                 producer.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await producer
+        # 供应商以 stop_reason 报错时，提示文本已发送，但本轮不能正常完成。
+        if state.get("error_type") == "model_stream_error":
+            raise RuntimeError("Model stream interrupted")
         self.lifecycle.trace_run_completed(agent, run_id, "stream", state)
 
     async def _produce_stream_events(

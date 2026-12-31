@@ -67,7 +67,7 @@ export function buildStreamingViewStatePatch(
     sessionId: data.session_id ? String(data.session_id) : undefined,
     qrImages: stringList(data.qr_images),
     resumeContent,
-    doneMessage: data.done ? {
+    doneMessage: data.done === true && !data.error && !data.cancelled ? {
       content: reduction.state.content,
       streamEvents: reduction.state.events.length > 0 ? [...reduction.state.events] : undefined,
       resumeContent,

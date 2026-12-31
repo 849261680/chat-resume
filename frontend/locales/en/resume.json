@@ -157,6 +157,10 @@
     "exportSuccess": "PDF exported",
     "exportError": "PDF export failed",
     "saveSuccess": "Resume saved",
+    "saveConflict": "This resume changed elsewhere. Auto-save paused. Your draft is on this page. Do not refresh.",
+    "recoverDraft": "Keep draft and load latest",
+    "draftBackup": "Drafts on this page. Copy changes into the latest version below to auto-save them.",
+    "clearDraft": "Remove draft backups",
     "autoSaveError": "Auto-save failed. Check your connection or save manually.",
     "chatSaveError": "Resume save failed. Message was not sent to the agent.",
     "chatSendError": "Streaming chat failed. Please try again.",
@@ -167,7 +171,9 @@
     "toolRunning": "Tool running",
     "toolResult": "Tool result",
     "toolFailed": "Tool failed",
-    "agentErrorPrefix": "Sorry, an error occurred: "
+    "savedReplyInterrupted": "Your edit was saved. The reply was interrupted. Send “Continue the analysis” to continue without accepting the edit again.",
+    "replyInterrupted": "The reply was interrupted. Please send your message again.",
+    "confirmationConflict": "This suggestion is out of date. Check the latest resume and request a new suggestion."
   },
   "sections": {
     "job": "Role",

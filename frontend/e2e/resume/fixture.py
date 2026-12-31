@@ -1,4 +1,6 @@
 """在隔离数据库上启动真实 API，模拟模型、邮件和确认卡传输延迟。"""
+import asyncio
+from functools import wraps
 import json
 import os
 import sqlite3
@@ -39,6 +41,8 @@ USAGE = {"prompt_tokens": 100, "completion_tokens": 30, "prompt_cache_hit_tokens
 
 def inject_edit_tool(chunks, prompt, retry):
     """先询问具体技术，再根据回答生成一条可审核的工作经历。"""
+    if "Continue the analysis" in prompt:
+        return
     if "Built Python APIs" in prompt:
         name = "add_bullet"
         args = {"section": "work_experience", "item_id": "work_qa",
@@ -137,10 +141,35 @@ def serve():
         from app.entrypoints.http import resume_agent
         from app.entrypoints.http.auth import password_reset_mailer
 
+        from app.agents.resume.agent import ResumeAgent
+
+        original = ResumeAgent.optimize_stream
+
+        @wraps(original)
+        async def continuation(agent, **kwargs):
+            """保留真实工具执行和落库，仅控制确认后续写的延迟与失败。"""
+            jd = kwargs["resume_content"].get("job_application", {}).get("jd_text", "")
+            async for event in original(agent, **kwargs):
+                yield event
+                if event.get("tool_confirmed") and "QA continuation" in jd:
+                    await asyncio.sleep(10 if "stop early" in jd else 3)
+                    if "interrupt" in jd:
+                        raise RuntimeError("QA continuation interrupted")
+
+        ResumeAgent.optimize_stream = continuation
         format_event = resume_agent.format_sse_event
+
+        drop_terminal = set()
 
         def buffer_preview(payload, *, event_id=None):
             """模拟代理未及时转发确认卡，保留服务端事件供客户端补读。"""
+            session = (event_id or "").split(":")[0]
+            jd = (payload.get("resume_content") or {}).get("job_application", {}).get("jd_text", "")
+            if payload.get("tool_confirmed") and "drop terminal" in jd:
+                drop_terminal.add(session)
+            if payload.get("error") and session in drop_terminal:
+                drop_terminal.remove(session)
+                return ": dropped terminal\n\n"
             if payload.get("tool_pending"):
                 return ": buffered\n\n"
             return format_event(payload, event_id=event_id)

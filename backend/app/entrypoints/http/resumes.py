@@ -37,6 +37,7 @@ def _build_resume_response(resume) -> ResumeResponse:
     return ResumeResponse.model_validate(
         {
             "id": resume.id,
+            "revision": resume.revision,
             "title": resume.title,
             "content": dump_resume_content_for_frontend(resume.content or {}),
             "layout_config": resume.layout_config,
@@ -58,6 +59,7 @@ def _build_resume_list_item(resume) -> ResumeListItem:
     return ResumeListItem.model_validate(
         {
             "id": resume.id,
+            "revision": resume.revision,
             "title": resume.title,
             "original_filename": resume.original_filename,
             "owner_id": resume.owner_id,
@@ -209,20 +211,19 @@ async def update_resume(
 
     # 只更新提供的字段
     update_data = resume_update.model_dump(exclude_unset=True)
+    update_data.pop("revision", None)
     if not update_data:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="No update data provided"
         )
 
     # 更新简历
-    updated_resume = resume_service.update(resume_id, update_data)
-    if not updated_resume:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to update resume",
-        )
-
-    return _build_resume_response(updated_resume)
+    updated_resume = resume_service.update(
+        resume_id, update_data, owner_id=current_user["id"], revision=resume_update.revision,
+    )
+    response = _build_resume_response(updated_resume)
+    db.commit()
+    return response
 
 
 @router.put("/{resume_id}/layout", response_model=ResumeResponse)
@@ -244,7 +245,7 @@ async def update_resume_layout(
             status_code=status.HTTP_403_FORBIDDEN, detail="Not enough permissions"
         )
 
-    updated = resume_service.update(resume_id, {"layout_config": layout.model_dump()})
+    updated = resume_service.update_layout(resume_id, layout.model_dump())
     return _build_resume_response(updated)
 
 

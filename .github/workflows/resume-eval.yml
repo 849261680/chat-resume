@@ -1,0 +1,68 @@
+name: Resume model evaluation
+on:
+  pull_request:
+    branches: [main]
+    paths: &inputs
+      - "backend/app/prompts/**"
+      - "backend/app/agents/resume/**"
+      - "backend/app/tools/resume/**"
+      - "backend/app/runtime/**"
+      - "backend/app/infra/config.py"
+      - "backend/app/services/llm/**"
+      - 'backend/evals/**'
+      - 'backend/pyproject.toml'
+      - 'backend/uv.lock'
+      - 'backend/.env.example'
+      - 'eval/**'
+      - '.github/workflows/resume-eval.yml'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Request a protected Token Pass run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - &sync
+        run: uv sync --project backend --python 3.11 --locked --extra dev
+      - run: backend/.venv/bin/python -m pytest -q eval/test_resume_gate.py
+      - run: backend/.venv/bin/python -m eval.resume_gate --out "$RUNNER_TEMP/mock.json"
+
+  live:
+    needs: offline
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.RESUME_EVAL_ENABLED == 'true' &&
+      github.event_name == 'workflow_dispatch' && inputs.live
+    environment: resume-eval
+    concurrency: resume-eval-token-pass
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *uv
+      - *sync
+      - name: Run approved synthetic cases
+        env:
+          RESUME_EVAL_OPT_IN: token-pass-only
+          RESUME_EVAL_TOKEN_PASS_KEY: ${{ secrets.RESUME_EVAL_TOKEN_PASS_KEY }}
+          RESUME_EVAL_LIST_RATES: ${{ vars.RESUME_EVAL_LIST_RATES }}
+        run: backend/.venv/bin/python -m eval.resume_gate --live --out "$RUNNER_TEMP/live.json"

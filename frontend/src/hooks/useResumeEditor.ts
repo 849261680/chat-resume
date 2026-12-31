@@ -64,12 +64,14 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     syncResumeSnapshot,
     updateDraft,
     performAutoSave,
-    setAutoSaveStatus,
+    resumeRef,
+    hasUnsavedChangesRef,
   } = useResumeAutoSave({
     setResume,
     // 用于保存简历。
     saveResume: async (draftResume) => (
       resumeApi.updateResume(draftResume.id, {
+        revision: draftResume.revision,
         title: draftResume.title,
         content: draftResume.content,
       })
@@ -117,6 +119,7 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
       setResumeLoading(true)
       const data = await resumeApi.getResume(parseInt(resumeId, 10))
       const id = parseInt(resumeId, 10)
+      if (hasUnsavedChangesRef.current && resumeRef.current?.id === id) return
       setResume(data)
       syncResumeSnapshot(data, { saved: true })
       const serverConfig = deserializeLayoutConfig(data.layout_config as Record<string, unknown> | null)
@@ -233,32 +236,43 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     return result.text
   }, [])
 
-  /**
-   * 接收 Agent 回写的整份简历内容，并把它视为新的已保存快照。
-   */
-  const applyAgentResumeContent = useCallback((content: Resume['content']) => {
-    setAutoSaveStatus('idle')
-    // Agent 通过 _visible_modules 同步板块显隐：更新 layoutConfig 并剥离该 meta 字段
-    const rawContent = content as Record<string, unknown>
-    let cleanContent = content
-    const visibleMeta = rawContent?._visible_modules
-    if (Array.isArray(visibleMeta)) {
-      const { _visible_modules: _omit, ...rest } = rawContent
-      cleanContent = rest as Resume['content']
-      const nextVisible = new Set(visibleMeta.map(String)) as typeof layoutConfig.visibleModules
-      const current = layoutConfig.visibleModules
-      const changed = nextVisible.size !== current.size || Array.from(nextVisible).some((m) => !current.has(m))
-      if (changed) {
-        handleLayoutConfigChange({ ...layoutConfig, visibleModules: nextVisible })
-      }
+  const [backups, setBackups] = useState<Resume[]>([])
+
+  // 明确恢复时保留请求期间最后一次输入，允许用户对照最新版手工合并。
+  const recoverDraft = useCallback(async () => {
+    const draft = resumeRef.current
+    if (!draft) return
+    try {
+      const latest = await resumeApi.getResume(draft.id)
+      if (!Number.isInteger(latest.revision)) throw new Error()
+      const current = resumeRef.current
+      if (!current || current.id !== latest.id || current.owner_id !== latest.owner_id) return
+      setBackups(previous => [...previous, current])
+      syncResumeSnapshot(latest, { saved: true })
+      setResume(latest)
+    } catch {
+      toast.error(t('editor.fetchError'))
     }
-    setResume((previousResume) => {
-      if (!previousResume) return previousResume
-      const updatedResume = { ...previousResume, content: cleanContent }
-      syncResumeSnapshot(updatedResume, { saved: true })
-      return updatedResume
-    })
-  }, [setAutoSaveStatus, syncResumeSnapshot, layoutConfig, handleLayoutConfigChange])
+  }, [resumeRef, syncResumeSnapshot, t])
+
+  // 流事件可能回放或延迟，始终从同一次 GET 获取正文、标题和版本。
+  const applyAgentResumeContent = useCallback(async (content: Resume['content']) => {
+    const base = resumeRef.current
+    if (!base || hasUnsavedChangesRef.current) return
+    try {
+      const latest = await resumeApi.getResume(base.id)
+      if (resumeRef.current !== base || hasUnsavedChangesRef.current || !Number.isInteger(latest.revision) || latest.revision < base.revision) return
+      syncResumeSnapshot(latest, { saved: true })
+      setResume(latest)
+      const visible = (content as Record<string, unknown>)._visible_modules
+      if (Array.isArray(visible)) {
+        const visibleModules = new Set(visible.map(String)) as typeof layoutConfig.visibleModules
+        setLayoutConfig({ ...layoutConfig, visibleModules })
+      }
+    } catch {
+      toast.error(t('editor.fetchError'))
+    }
+  }, [resumeRef, hasUnsavedChangesRef, syncResumeSnapshot, layoutConfig, t])
 
   const moduleOrder = useMemo<ModuleConfig[]>(
     () => buildModuleConfig(layoutConfig.moduleOrder, layoutConfig.visibleModules),
@@ -288,6 +302,9 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     resumeLoading,
     exporting,
     autoSaveStatus: autoSaveStatus as AutoSaveStatus,
+    backups: backups.filter(item => item.id === resume?.id && item.owner_id === resume.owner_id),
+    recoverDraft,
+    clearBackups: () => setBackups([]),
     activeSection,
     setActiveSection,
     layoutConfig,

@@ -5,6 +5,7 @@ import { apiFetch, fetchWithTimeout, handleApiResponse } from './httpClient'
 
 // 简历内容接口定义
 export interface Resume {
+  revision: number
   id: number
   title: string
   content: ResumeContent
@@ -35,7 +36,11 @@ interface CreateResumeData {
   original_filename?: string
 }
 
+// 编辑器据此暂停自动保存，避免重复提交过期内容。
+export class ResumeConflictError extends Error {}
+
 interface UpdateResumeData {
+  revision: number
   title?: string
   content?: ResumeContent
 }
@@ -356,6 +361,8 @@ class ResumeAPI {
    */
   // 用于更新简历。
   static async updateResume(id: number, data: UpdateResumeData): Promise<Resume> {
+    // 旧服务的快照没有版本号，不能让它落入旧客户端的首次写入兼容逻辑。
+    if (!Number.isInteger(data.revision) || data.revision < 1) throw new ResumeConflictError()
     const response = await apiFetch(`/api/resumes/${id}`, {
       method: 'PUT',
       headers: {
@@ -364,7 +371,10 @@ class ResumeAPI {
       body: JSON.stringify(data),
     })
 
-    return handleApiResponse<Resume>(response)
+    if (response.status === 409) throw new ResumeConflictError()
+    const saved = await handleApiResponse<Resume>(response)
+    if (saved.revision !== data.revision + 1) throw new ResumeConflictError()
+    return saved
   }
 
   /**

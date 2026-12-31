@@ -8,8 +8,8 @@
 import logging
 from typing import Any, List
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.interview import InterviewSession, InterviewTurn
 from app.models.resume import JobPost, OptimizationRecord, Resume, ResumeChatMessage
@@ -54,9 +54,9 @@ class ResumeService:
         )
 
         try:
+            self._sync_resume_job_post(resume.content, owner_id)
             self.db.add(resume)
             self.db.flush()
-            self._sync_resume_job_post(resume)
             if commit:
                 self.db.commit()
                 self.db.refresh(resume)
@@ -66,22 +66,34 @@ class ResumeService:
             logger.error(f"简历创建失败: {str(e)}")
             raise e
 
-    def update(self, resume_id: int, resume_update: dict) -> Resume:
-        """用于更新单份简历并同步标记 JSON 字段脏状态。"""
-        resume = self.get_by_id(resume_id)
-        if resume is None:
-            raise ValueError(f"Resume {resume_id} 不存在，无法更新")
-        if resume:
-            for key, value in resume_update.items():
-                if key == "content":
-                    value = self._serialize_content(value)
-                setattr(resume, key, value)
-                if key == "content":
-                    flag_modified(resume, "content")
-            if "content" in resume_update:
-                self._sync_resume_job_post(resume)
-            self.db.commit()
-            self.db.refresh(resume)
+    def update(
+        self, resume_id: int, changes: dict, *, owner_id: int, revision: int
+    ) -> Resume:
+        """在同一事务内准备 JD，正文和版本必须一次写入，冲突时一起回滚。"""
+        values = {k: changes[k] for k in ("title", "original_filename") if k in changes}
+        if "content" in changes:
+            content = self._serialize_content(changes["content"])
+            self._sync_resume_job_post(content, owner_id)
+            values["content"] = content
+        matched = self.db.query(Resume).filter(
+            Resume.id == resume_id,
+            Resume.owner_id == owner_id,
+            Resume.revision == revision,
+        ).update({**values, "revision": revision + 1}, synchronize_session=False)
+        if not matched:
+            self.db.rollback()
+            raise HTTPException(409, "简历已在其他窗口或由 AI 更新，请保留草稿并重新加载最新版。")
+
+        resume = self.db.get(Resume, resume_id, populate_existing=True)
+        assert resume is not None
+        return resume
+
+    def update_layout(self, resume_id: int, layout: dict) -> Resume:
+        """布局独立保存，不改变正文的版本。"""
+        resume = self.db.get_one(Resume, resume_id)
+        resume.layout_config = layout
+        self.db.commit()
+        self.db.refresh(resume)
         return resume
 
     def _serialize_content(self, content: ResumeContent | dict) -> dict:
@@ -159,9 +171,8 @@ class ResumeService:
             )
         ]
 
-    def _sync_resume_job_post(self, resume: Resume) -> None:
+    def _sync_resume_job_post(self, content: dict, owner_id: int) -> None:
         """用于把简历内嵌 JD 同步成可复用 job_posts 记录。"""
-        content = resume.content if isinstance(resume.content, dict) else {}
         job_application = content.get("job_application")
         if not isinstance(job_application, dict):
             return
@@ -171,11 +182,11 @@ class ResumeService:
             return
 
         job_post = self._find_resume_job_post(
-            user_id=resume.owner_id,
+            user_id=owner_id,
             job_post_id=self._coerce_int(job_application.get("job_post_id")),
         )
         if job_post is None:
-            job_post = JobPost(user_id=resume.owner_id, jd_text=jd_text)
+            job_post = JobPost(user_id=owner_id, jd_text=jd_text)
             self.db.add(job_post)
 
         job_post.company_name = str(job_application.get("target_company") or "").strip()
@@ -185,9 +196,6 @@ class ResumeService:
         self.db.flush()
 
         job_application["job_post_id"] = job_post.id
-        content["job_application"] = job_application
-        resume.content = content
-        flag_modified(resume, "content")
 
     def _find_resume_job_post(
         self,

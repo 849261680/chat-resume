@@ -85,3 +85,13 @@ test('each new approval replaces the previous controls without discarding protoc
   }
   assert.equal(events.length, 3)
 })
+
+// 工具确认和异常结束都不能提交完整 AI 回复。
+test('only successful terminal frames complete a reply', () => {
+  for (const data of [{ tool_confirmed: true }, { done: true, error: 'interrupted' }, { done: true, cancelled: true }]) {
+    const patch = buildStreamingViewStatePatch({
+      data, state: { events: [], content: 'partial' }, previousEvents: [], protocolEvent: null,
+    })
+    assert.equal(patch.doneMessage, undefined)
+  }
+})

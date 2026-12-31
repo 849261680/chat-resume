@@ -157,6 +157,10 @@
     "exportSuccess": "PDF导出成功",
     "exportError": "PDF导出失败",
     "saveSuccess": "简历保存成功",
+    "saveConflict": "简历已在别处更新，自动保存已暂停。当前草稿仍在本页，请勿刷新。",
+    "recoverDraft": "保留草稿并加载最新版",
+    "draftBackup": "本页草稿备份，可复制所需内容到下方最新版，编辑后自动保存。",
+    "clearDraft": "移除草稿备份",
     "autoSaveError": "自动保存失败，请检查网络或手动保存",
     "chatSaveError": "简历保存失败，未发送给 Agent",
     "chatSendError": "流式聊天发送失败，请重试",
@@ -167,7 +171,9 @@
     "toolRunning": "工具运行中",
     "toolResult": "工具已完成",
     "toolFailed": "工具失败",
-    "agentErrorPrefix": "抱歉，发生了错误："
+    "savedReplyInterrupted": "已确认的修改已保存，但未收到完整回复。可发送“继续分析”接着聊，无需再次确认。",
+    "replyInterrupted": "回复中断，请重新发送消息。",
+    "confirmationConflict": "当前建议已失效，请核对简历最新版后重新生成建议。"
   },
   "sections": {
     "job": "岗位",

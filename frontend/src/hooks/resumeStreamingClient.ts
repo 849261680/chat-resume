@@ -47,6 +47,8 @@ export interface ResumeToolConfirmationResponse {
   duplicate?: boolean
 }
 
+export class StreamInterruptedError extends Error {}
+
 export class ResumeStreamingHttpError extends Error {
   status: number
 
@@ -88,7 +90,9 @@ export class ResumeStreamingClient {
         yield { ...event, replayAttempted: replay || !!request.followSession }
         if (event.data.done || event.data.error) return
       }
-      if (!cursor || replay || request.followSession) return
+      if (request.signal?.aborted) return
+      if (!cursor || replay || request.followSession) throw new StreamInterruptedError('Stream interrupted')
+      session.resetFrame()
       replay = true
     }
   }
@@ -107,7 +111,9 @@ export class ResumeStreamingClient {
     let lastProgress = Date.now()
     try {
       while (!request.signal?.aborted) {
+        // 网络中断与正常 EOF 一样，仅凭已收到的游标回放一次。
         const chunk = initial ? null : await this.waitForChunk(read, watching && !!cursor)
+          .catch(() => ({ done: true, value: undefined } as const))
         initial = false
         if (chunk) read = undefined
         if (chunk?.done) return
@@ -203,7 +209,7 @@ export class ResumeStreamingClient {
         ...(params.feedback ? { feedback: params.feedback } : {}),
       }),
     })
-    if (response.status === 409) return { duplicate: true }
+    if (response.status === 409) throw new ResumeStreamingHttpError(409, 'Confirmation conflict')
     if (!response.ok) {
       const detail = await response.text()
       throw new Error(detail || `工具确认失败: ${response.status}`)
@@ -219,6 +225,7 @@ export class ResumeStreamingClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: sessionId }),
     })
+    if (response.status === 409) throw new ResumeStreamingHttpError(409, 'Confirmation conflict')
     if (!response.ok) {
       const detail = await response.text()
       throw new Error(detail || `恢复 session 失败: ${response.status}`)

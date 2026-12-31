@@ -198,7 +198,7 @@ function buildProjectStoryRequest(hasJd: boolean) {
 export default function ResumeEditPage() {
   const params = useParams()
   const router = useRouter()
-  const { isAuthenticated, isLoading } = useAuth()
+  const { isAuthenticated, isLoading, user } = useAuth()
   const locale = useLocale() as AppLocale
   const [panel, setPanel] = useState<'edit' | 'preview' | 'chat'>('edit')
   const [mounted, setMounted] = useState(false)
@@ -234,6 +234,10 @@ export default function ResumeEditPage() {
   const {
     resume,
     resumeLoading,
+    autoSaveStatus,
+    backups,
+    recoverDraft,
+    clearBackups,
     exporting,
     activeSection,
     setActiveSection,
@@ -276,6 +280,8 @@ export default function ResumeEditPage() {
     sendMessageWithContext,
   } = useResumeChatPanel({
     resumeId,
+    userId: user?.id,
+    onFirstEditComplete: () => setFirstRunPhase('done'),
     visibleModules: Array.from(layoutConfig.visibleModules),
     performAutoSave,
     // 用于处理on简历update。
@@ -366,10 +372,8 @@ export default function ResumeEditPage() {
   }, [firstRunPhase, isSending, isStreaming, sendMessageWithContext, t])
 
   useEffect(() => {
-    if (firstRunPhase !== 'analyzing') return
-    const hasConfirmed = streamEvents.some(e => e.type === 'tool_confirmed')
-    if (hasConfirmed) setFirstRunPhase('done')
-  }, [streamEvents, firstRunPhase])
+    if (firstRunPhase === 'done' && (isStreaming || apiError)) setFirstRunPhase(null)
+  }, [isStreaming, apiError, firstRunPhase])
 
   const latestPendingCallId = streamEvents.reduce<string | null>(
     (latest, event) => (event.type === 'tool_pending' ? event.callId : latest),
@@ -457,6 +461,20 @@ export default function ResumeEditPage() {
 
   return (
     <div className="flex h-dvh flex-col print:h-auto" style={{ backgroundColor: '#ffffff' }}>
+      {autoSaveStatus === 'conflict' && (
+        <div role="alert" className="bg-amber-50 p-3 text-sm text-amber-950 print:hidden">
+          {t('saveConflict')}
+          <button className="ml-3 font-semibold underline" onClick={recoverDraft}>{t('recoverDraft')}</button>
+        </div>
+      )}
+      {backups.length > 0 && (
+        <details open className="bg-slate-50 px-3 py-2 text-sm print:hidden">
+          <summary className="cursor-pointer">{t('draftBackup')}</summary>
+          <textarea readOnly className="h-28 w-full font-mono" aria-label={t('draftBackup')}
+            value={JSON.stringify(backups.map(({ title, content }) => ({ title, content })), null, 2)} />
+          <button className="underline" onClick={clearBackups}>{t('clearDraft')}</button>
+        </details>
+      )}
       {/* Header — Coinbase 风格 */}
       <header className="bg-white print:hidden" style={{ borderBottom: '1px solid rgba(91,97,110,0.15)' }}>
         <div className="w-full px-2 sm:px-6">
@@ -981,7 +999,7 @@ export default function ResumeEditPage() {
         </div>
       )}
 
-      {firstRunPhase === 'done' && (
+      {firstRunPhase === 'done' && !apiError && !isStreaming && (
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}

@@ -457,7 +457,7 @@ test('completed 面试报告展示行动报告结构', async ({ page }) => {
   await expect(page.getByText('立即行动')).toBeVisible()
   await expect(page.getByText('项目方向相关，但负责边界和量化结果没有证明清楚。').first()).toBeVisible()
   await expect(page.getByText('第 1 题')).toBeVisible()
-  await expect(page.getByText('2 / 10 分')).toBeVisible()
+  await expect(page.getByText(/\d+ \/ 10 分/)).toHaveCount(0)
   await expect(page.getByText('请介绍一下你做过的 Agent 项目')).toBeVisible()
   await expect(page.getByText('我做过简历优化 Agent，并接入了语音面试流程。')).toBeVisible()
   await expect(page.getByText('参考回答')).toBeVisible()
@@ -619,3 +619,56 @@ test('创建面试订阅不足时不暴露后端错误码', async ({ page }) => 
   await expect(dialog).toContainText('该功能需要 Plus 套餐，升级后即可使用。')
   await expect(dialog).not.toContainText('active_subscription_required')
 })
+
+// A closed stream, explicit error or inconsistent terminal session must leave the same card retryable.
+for (const locale of ['zh', 'en']) {
+  test(`report retries after interrupted stream (${locale})`, async ({ page }) => {
+    await mockInterviewApis(page)
+    const en = locale === 'en'
+    const session = { ...completedSession, language: en ? 'en-US' : 'zh-CN' }
+    const success = en ? {
+      ...session, target_title: 'Engineer',
+      turns: [{ ...completedTurns[0], question: 'What did you build?', answer: 'An editor.', evaluation: null }],
+      report_data: {
+        summary: 'Clear evidence', strengths: ['Examples'], weaknesses: ['Metrics'],
+        candidate_verdict: { level: 'strong', label: 'Proceed', reason: 'Clear evidence' },
+        dimensions: [{ title: 'Clarity', score: 4 }],
+      },
+    } : completedSessionWithReport
+    await page.route('**/api/resumes/', route => route.fulfill({ json: [resume] }))
+    await page.route('**/api/interviews/', route => route.fulfill({
+      json: [{ ...session, answered_turn_count: 1, has_report: false }],
+    }))
+    await page.route('**/api/interviews/456', route => route.fulfill({ json: { session: success } }))
+    const replies = [
+      reportPhase('parse_report', 'Parsing', 'running', 74),
+      { event_type: 'error', message: 'upstream error', done: true },
+      reportDone(session),
+      { ...reportDone(success), generated: false },
+      reportDone({ ...success, id: 457 }),
+      reportDone(success),
+    ]
+    await page.route('**/api/interviews/456/report/stream', route => route.fulfill({
+      contentType: 'text/event-stream', body: reportStreamBody([replies.shift()!]),
+    }))
+    await page.goto(`/${locale}/interviews`)
+    const generate = page.getByRole('button', { name: en ? 'Generate report' : '生成报告' })
+    const view = page.getByRole('link', { name: en ? 'View report' : '查看报告' })
+    const failure = page.getByText(en ? /No assessment.*retry/ : /尚未评估.*重试/)
+    while (replies.length > 1) {
+      await generate.click()
+      await expect(failure).toBeVisible()
+      await expect(page.getByText(en ? 'Not assessed' : '未评估', { exact: true })).toBeVisible()
+      await expect(page.getByText(/^\d+(分|pts)$/)).toHaveCount(0)
+      await expect(generate).toBeEnabled()
+      await expect(view).toHaveCount(0)
+    }
+    await generate.click()
+    await expect(view).toBeVisible()
+    await expect(failure).toHaveCount(0)
+    await view.click()
+    await expect(page.getByText(en ? 'AI interview report' : 'AI 面试报告')).toBeVisible()
+    await expect(page.getByText(en ? 'Proceed' : '边缘通过', { exact: true })).toBeVisible()
+    if (en) await expect(page.getByText('No feedback for this question.')).toBeVisible()
+  })
+}

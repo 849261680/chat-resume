@@ -3393,50 +3393,44 @@ class TestInterviewSessions:
         assert "interview_report.turns_loaded" in report_logs
         assert "interview_report.skipped" in report_logs
 
-    def test_report_generation_falls_back_when_llm_returns_invalid_json(
-        self, monkeypatch, caplog
-    ):
-        """用于验证reportgenerationfallsbackwhenllmreturnsinvalidjson。"""
+    @pytest.mark.parametrize("language", ["zh-CN", "en", "en-US"])
+    def test_report_failure_retry_and_cache(self, monkeypatch, language):
+        """截断、断流和旧降级数据不可成为成功缓存，真实 risky 结论可复用。"""
+        english = language.startswith("en")
+        summary = "Missing evidence" if english else "缺少证据"
+        report = {
+            "summary": summary,
+            "candidate_verdict": {"level": "risky", "label": summary, "reason": summary},
+            "strengths": [summary], "weaknesses": [summary],
+            "dimensions": [], "turn_evaluations": [],
+        }
+        content = json.dumps(report)
+        failures = [
+            ("length", content),
+            ("stop", content[:-3]),
+            ("stop", "{}"),
+            ("stop", json.dumps({**report, "summary": "中文" if english else "English"})),
+            ("stop", json.dumps({**report, "dimensions": [{"score": True}]})),
+            ("stop", json.dumps({**report, "candidate_verdict": {"level": "unknown"}})),
+            ("stop", None),
+        ]
+        replies = iter([*failures, ("stop", content)])
+        prompts = []
 
-        class FakeChatService:
-            def __init__(self, *args, **kwargs):
-                """用于处理init。"""
-                self.model = "fake-report-model"
+        async def completion(self, **kwargs):
+            """模拟供应商依次返回各类失败及成功。"""
+            prompts.append(kwargs["system_prompt"])
+            reason, text = next(replies)
+            if text is None:
+                raise ConnectionError("private upstream details")
+            return {"choices": [{"finish_reason": reason, "message": {"content": text}}]}
 
-            async def __aenter__(self):
-                """用于处理aenter。"""
-                return self
-
-            async def __aexit__(self, _exc_type, _exc_val, _exc_tb):
-                """用于处理aexit。"""
-                return None
-
-            async def chat_completion(self, *args, **kwargs):
-                """用于处理chatcompletion。"""
-                return {
-                    "choices": [
-                        {
-                            "message": {
-                                "content": (
-                                    '{"summary":"候选人提到 "React" 项目，'
-                                    '但这个 JSON 的引号没有转义"}'
-                                )
-                            }
-                        }
-                    ]
-                }
-
-        monkeypatch.setattr(
-            "app.services.interview.report_service.ChatService",
-            FakeChatService,
-        )
-
+        monkeypatch.setattr("app.services.interview.report_service.ChatService.chat_completion", completion)
         create_resp = self.client.post(
             "/api/interviews/",
-            json={"resume_id": self.resume_id},
+            json={"resume_id": self.resume_id, "language": language},
             headers=self.headers,
         )
-        assert create_resp.status_code == 200, create_resp.text
         session_id = create_resp.json()["session"]["id"]
         self.client.post(
             f"/api/interviews/{session_id}/messages",
@@ -3454,32 +3448,42 @@ class TestInterviewSessions:
         )
         assert end_resp.status_code == 200, end_resp.text
 
-        with caplog.at_level("INFO", logger="app.services.interview.report_service"):
-            report_resp = self.client.post(
-                f"/api/interviews/{session_id}/report",
-                headers=self.headers,
-            )
+        path = f"/api/interviews/{session_id}"
+        failure = self.client.post(path + "/report", headers=self.headers)
+        assert failure.status_code == 502, failure.text
+        with _TestingSession() as db:
+            session = db.query(InterviewSession).filter_by(id=session_id).one()
+            assert session.report_data is None
+            assert session.turns[0].evaluation is None
+            session.report_data = {"summary": "旧降级", "candidate_verdict": {
+                "level": "risky", "label": "需要重新复盘",
+                "reason": "模型没有返回可验证的结构化评估，当前只能基于已保存问答给出保守建议。",
+            }}
+            session.turns[0].evaluation = {"summary": "已记录本轮问答，但模型返回的逐题点评格式不完整。"}
+            db.commit()
 
-        assert report_resp.status_code == 200, report_resp.text
-        body = report_resp.json()
-        report = body["session"]["report_data"]
-        assert body["next_action"] == "report"
-        assert report["summary"]
-        assert not report["summary"].lstrip().startswith("{")
-        assert "candidate_verdict" not in report["summary"]
-        assert report["candidate_verdict"]["level"] == "risky"
-        assert report["job_match"]["interviewer_concerns"]
-        assert report["interviewer_risks"]
-        assert report["answer_rewrites"][0]["recommended_answer"]
-        assert len(report["strengths"]) == 3
-        evaluation = body["session"]["turns"][0]["evaluation"]
-        if isinstance(evaluation, dict):
-            assert evaluation["summary"].startswith("已记录本轮问答")
-        else:
-            assert evaluation.startswith("已记录本轮问答")
-        report_logs = [record.message for record in caplog.records]
-        assert "interview_report.invalid_json" in report_logs
-        assert "interview_report.saved" in report_logs
+        for _ in failures[1:]:
+            events = _sse_events(self.client.post(path + "/report/stream", headers=self.headers))
+            assert [e["event_type"] for e in events if e.get("done")] == ["error"]
+            assert events[0]["label"] == ("Check interview status" if english else "校验面试状态")
+            assert events[-1]["message"] == failure.json()["detail"]
+            assert ("retry" if english else "重试") in events[-1]["message"]
+            assert "private" not in events[-1]["message"]
+            record = self.client.get(path, headers=self.headers).json()["session"]
+            assert record["report_data"] is None
+            assert record["current_turn"]["evaluation"] is None
+            assert record["turns"][0]["answer"] == "我做过 React 项目"
+            assert self.client.get("/api/interviews/", headers=self.headers).json()[0]["has_report"] is False
+
+        done = _sse_events(self.client.post(path + "/report/stream", headers=self.headers))[-1]
+        assert done["next_action"] == "report"
+        assert done["session"]["report_data"]["summary"] == summary
+        assert done["session"]["turns"][0]["evaluation"] is None
+        cached = self.client.post(path + "/report", headers=self.headers).json()["session"]
+        assert cached["report_data"] == done["session"]["report_data"]
+        assert cached["report_data"]["candidate_verdict"]["level"] == "risky"
+        assert len(prompts) == len(failures) + 1
+        assert ("English" if english else "中文") in prompts[0]
 
     def test_report_generation_returns_existing_report_without_llm(self, monkeypatch):
         """用于验证已有报告时重复生成不会再次调用 LLM。"""
@@ -3577,9 +3581,22 @@ class TestInterviewSessions:
 
     def test_report_generation_deduplicates_concurrent_requests(self, monkeypatch):
         """用于验证并发重复生成同一报告只调用一次 LLM。"""
+        from app.services.interview import report_service
+
         first_call_started = threading.Event()
         allow_first_call_to_finish = threading.Event()
+        second_waiting = threading.Event()
+        original_lock = report_service._thread_report_lock
         call_count = 0
+
+        def observe_lock(session_id):
+            """等第二个请求完成认证和缓存读取，确保真实争锁后再提交。"""
+            lock = original_lock(session_id)
+            if lock.locked():
+                second_waiting.set()
+            return lock
+
+        monkeypatch.setattr(report_service, "_thread_report_lock", observe_lock)
 
         class SlowChatService:
             def __init__(self, *args, **kwargs):
@@ -3651,6 +3668,7 @@ class TestInterviewSessions:
             first_future = executor.submit(post_report)
             assert first_call_started.wait(timeout=5)
             second_future = executor.submit(post_report)
+            assert second_waiting.wait(timeout=5)
             allow_first_call_to_finish.set()
             first_resp = first_future.result(timeout=10)
             second_resp = second_future.result(timeout=10)
@@ -4413,6 +4431,50 @@ class TestAgentConfirmation:
         finally:
             confirmation_manager.remove(session_id)
 
+    def test_agent_save_checks_revision_after_confirmation(self, monkeypatch):
+        """模拟确认后写入前的人工保存，已开启的 SSE 必须明确报告失败。"""
+        from app.agents.resume.agent import ResumeAgent
+
+        url = f"/api/resumes/{self.resume_id}"
+
+        async def events(agent, **kwargs):
+            """在 Agent 返回新内容前提交另一份修改。"""
+            content = kwargs["resume_content"]
+            content["personal_info"]["name"] = "Agent"
+            saved = self.client.put(url, headers=self.headers, json={"title": "Manual", "revision": 1})
+            assert saved.status_code == 200
+            yield {"tool_confirmed": True, "call_id": "edit", "resume_content": content}
+
+        monkeypatch.setattr(ResumeAgent, "optimize_stream", events)
+        response = self.client.post(
+            "/api/ai/chat/stream", headers=self.headers,
+            json={"message": "edit", "resume_id": self.resume_id},
+        )
+        result = _sse_events(response)[-1]
+        assert "简历已" in result["error"]
+        latest = self.client.get(url, headers=self.headers).json()
+        assert latest["title"] == "Manual"
+        assert latest["revision"] == 2
+        assert latest["content"]["personal_info"]["name"] != "Agent"
+
+    def test_stale_confirmation_cannot_overwrite_manual_edit(self):
+        """建议生成后另一个窗口保存，确认及离线恢复均不得覆盖。"""
+        self._create_waiting_session("stale")
+        self._create_waiting_session("offline")
+        path = "/api/ai/chat/confirm-tool"
+        approve = {"session_id": "offline", "call_id": "call_1", "confirmed": True}
+        assert self.client.post(path, json=approve, headers=self.headers).json()["resumable"]
+        url = f"/api/resumes/{self.resume_id}"
+        saved = self.client.put(url, headers=self.headers, json={"title": "manual", "revision": 1})
+        assert saved.status_code == 200
+        approve["session_id"] = "stale"
+        assert self.client.post(path, json=approve, headers=self.headers).status_code == 409
+        resumed = self.client.post(
+            "/api/ai/chat/resume-session", json={"session_id": "offline"}, headers=self.headers,
+        )
+        assert resumed.status_code == 409
+        assert self.client.get(url, headers=self.headers).json() == saved.json()
+
     def test_confirm_tool_rejects_mismatched_call_id(self):
         """用于验证confirmtoolrejectsmismatchedcallid。"""
         self._create_waiting_session("mismatched_session", call_id="call_real")
@@ -4431,6 +4493,26 @@ class TestAgentConfirmation:
 
     def test_resume_session_applies_recorded_confirmation(self):
         """用于验证简历会话appliesrecordedconfirmation。"""
+        update_resp = self.client.put(
+            f"/api/resumes/{self.resume_id}",
+            json={
+                "content": {
+                    **_empty_resume_content(),
+                    "projects": [
+                        {
+                            "id": "proj_1",
+                            "name": "Chat Resume",
+                            "role": "开发者",
+                            "duration": "2026",
+                            "overview": "旧简介",
+                        }
+                    ],
+                }
+            },
+            headers=self.headers,
+        )
+        assert update_resp.status_code == 200
+
         session_id = "resume_http_session"
         db = _TestingSession()
         try:
@@ -4440,7 +4522,7 @@ class TestAgentConfirmation:
                 user_id=self.user_id,
                 resume_id=self.resume_id,
                 task_type="resume_optimization",
-                metadata={"visible_modules": ["projects"]},
+                metadata={"visible_modules": ["projects"], "resume_revision": update_resp.json()["revision"]},
             )
             store.update_status(
                 session_id, "waiting_confirmation", current_step="call_1"
@@ -4483,26 +4565,6 @@ class TestAgentConfirmation:
         finally:
             db.close()
 
-        update_resp = self.client.put(
-            f"/api/resumes/{self.resume_id}",
-            json={
-                "content": {
-                    **_empty_resume_content(),
-                    "projects": [
-                        {
-                            "id": "proj_1",
-                            "name": "Chat Resume",
-                            "role": "开发者",
-                            "duration": "2026",
-                            "overview": "旧简介",
-                        }
-                    ],
-                }
-            },
-            headers=self.headers,
-        )
-        assert update_resp.status_code == 200
-
         resp = self.client.post(
             "/api/ai/chat/resume-session",
             json={"session_id": session_id},
@@ -4516,6 +4578,12 @@ class TestAgentConfirmation:
         assert (
             body["resume_content"]["projects"][0]["overview"] == "恢复接口写入的新简介"
         )
+        url = f"/api/resumes/{self.resume_id}"
+        stale = {"title": "stale", "revision": update_resp.json()["revision"]}
+        assert self.client.put(url, headers=self.headers, json=stale).status_code == 409
+        latest = self.client.get(url, headers=self.headers).json()
+        assert latest["revision"] == stale["revision"] + 1
+        assert latest["content"]["projects"][0]["overview"] == "恢复接口写入的新简介"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -5830,3 +5898,124 @@ def test_pending_cancellation_locks_checkout_until_provider_closes(client, monke
     assert client.post(path).status_code == 409
     with _TestingSession() as db:
         assert db.query(BillingSubscription).one().status == "ACTIVE"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_parallel_resume_edits_require_fresh_revision(tmp_path, monkeypatch, legacy):
+    """两个独立连接提交同一快照，失败方必须先读再合并。"""
+    engine = create_engine(f"sqlite:///{tmp_path}/race.db")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(sys.modules[__name__], "_TestingSession", sessionmaker(bind=engine, autoflush=False))
+    client = TestClient(app)
+    email = "revision@example.com"
+    _register(client, email)
+    headers = _auth_headers(_login(client, email))
+    original = client.post("/api/resumes/", headers=headers, json={
+        "title": "original", "content": _empty_resume_content(),
+    }).json()
+    path = f"/api/resumes/{original['id']}"
+    barrier = threading.Barrier(2)
+
+    def save(title):
+        """同时发送基于同一版本的更新。"""
+        content = _empty_resume_content()
+        content["job_application"]["jd_text"] = title
+        payload = {"title": title, "content": content}
+        if not legacy:
+            payload["revision"] = original["revision"]
+        barrier.wait(timeout=10)
+        return client.put(path, headers=headers, json=payload)
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(save, ["first", "second"]))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    winner = next(r.json() for r in results if r.status_code == 200)
+    assert winner["revision"] == 2
+    for stale in ({"revision": 1}, {}):
+        assert client.put(path, headers=headers, json={**stale, "title": "stale"}).status_code == 409
+    latest = client.get(path, headers=headers).json()
+    assert latest == winner
+    assert latest["content"]["job_application"]["jd_text"] == winner["title"]
+    posts = client.get("/api/resumes/job-posts", headers=headers).json()
+    assert len(posts) == 1
+    retry = client.put(path, headers=headers, json={"revision": latest["revision"], "title": "merged"})
+    assert retry.status_code == 200
+    assert retry.json()["revision"] == 3
+    engine.dispose()
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_saved_edit_survives_continuation_failure(client, monkeypatch, raises):
+    """异常和显式失败都必须留下可回放的唯一失败终帧。"""
+    from app.agents.resume.agent import ResumeAgent
+
+    async def stream(agent, **kwargs):
+        """模拟已确认修改后续写中断。"""
+        content = kwargs["resume_content"]
+        content["personal_info"]["name"] = "Saved"
+        yield {"tool_confirmed": True, "call_id": "edit", "resume_content": content}
+        if raises:
+            raise RuntimeError("private provider details")
+        yield {"error": "interrupted", "done": True}
+
+    monkeypatch.setattr(ResumeAgent, "optimize_stream", stream)
+    email = "continuation@example.com"
+    _register(client, email)
+    headers = _auth_headers(_login(client, email))
+    original = client.post("/api/resumes/", headers=headers, json={
+        "title": "original", "content": _empty_resume_content(),
+    }).json()
+    rid = original["id"]
+    response = client.post("/api/ai/chat/stream", headers=headers, json={"resume_id": rid, "message": "edit"})
+    events = _sse_events(response)
+    confirmed = next(e for e in events if e.get("tool_confirmed"))
+    replay = client.get("/api/ai/chat/stream-events", headers=headers, params={
+        "resume_id": rid, "cursor": confirmed["event_id"],
+    }).json()
+    assert len(replay) == 1 and replay[0]["done"] and replay[0]["error"]
+    assert replay[0]["event_id"] == events[-1]["event_id"]
+    assert "private provider details" not in response.text
+    with _TestingSession() as db:
+        assert db.query(AgentSession).one().status == "failed"
+        assert not db.query(AgentEvent).filter_by(event_type="session_completed").first()
+    latest = client.get(f"/api/resumes/{rid}", headers=headers).json()
+    assert latest["content"]["personal_info"]["name"] == "Saved"
+    assert latest["revision"] == original["revision"] + 1
+
+
+def test_agent_failed_write_is_not_confirmed(client, monkeypatch):
+    """数据库拒写时不发送确认，恢复后可重新发起且仅写一次。"""
+    from app.agents.resume.agent import ResumeAgent
+
+    async def stream(agent, **kwargs):
+        """模拟确认后等待持久化的修改。"""
+        content = kwargs["resume_content"]
+        content["personal_info"]["name"] = "Retry"
+        yield {"tool_confirmed": True, "call_id": "retry", "resume_content": content}
+        yield {"done": True, "resume_content": content}
+
+    monkeypatch.setattr(ResumeAgent, "optimize_stream", stream)
+    email = "guard@example.com"
+    _register(client, email)
+    headers = _auth_headers(_login(client, email))
+    original = client.post("/api/resumes/", headers=headers, json={
+        "title": "original", "content": _empty_resume_content(),
+    }).json()
+    rid = original["id"]
+    data = {"resume_id": rid, "message": "edit"}
+    with _engine.begin() as conn:
+        conn.exec_driver_sql("""CREATE TRIGGER reject_write BEFORE UPDATE OF content ON resumes
+                                BEGIN SELECT RAISE(ABORT, 'resume_revision_required'); END""")
+    response = client.post("/api/ai/chat/stream", headers=headers, json=data)
+    events = _sse_events(response)
+    assert events[-1]["error"] and events[-1]["done"]
+    assert "resume_revision_required" not in response.text
+    assert not any(e.get("tool_confirmed") for e in events)
+    assert client.get(f"/api/resumes/{rid}", headers=headers).json() == original
+    with _engine.begin() as conn:
+        conn.exec_driver_sql("DROP TRIGGER reject_write")
+    retry = client.post("/api/ai/chat/stream", headers=headers, json=data)
+    assert any(e.get("tool_confirmed") for e in _sse_events(retry))
+    saved = client.get(f"/api/resumes/{rid}", headers=headers).json()
+    assert saved["revision"] == original["revision"] + 1
+    assert saved["content"]["personal_info"]["name"] == "Retry"

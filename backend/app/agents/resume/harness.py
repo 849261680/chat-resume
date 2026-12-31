@@ -37,6 +37,7 @@ class ResumeAgentHarness:
         resume_id: int,
         user_message: str,
         visible_modules: list[str],
+        revision: int = 1,
     ) -> None:
         """用于创建一次新的简历优化 session 并记录首条用户消息。"""
         logger.debug(
@@ -52,6 +53,7 @@ class ResumeAgentHarness:
             metadata={
                 "visible_modules": visible_modules,
                 "agent_type": "resume",
+                "resume_revision": revision,
             },
         )
         self.session_store.update_status(session_id, "running")
@@ -117,6 +119,8 @@ class ResumeAgentHarness:
                 event_callback=event_callback,
                 **agent_kwargs,
             ):
+                if event.get("error"):
+                    raise RuntimeError(str(event["error"]))
                 latest_resume_content = self._record_resume_stream_event(
                     session_id=session_id,
                     event=event,
@@ -172,6 +176,10 @@ class ResumeAgentHarness:
             "cancelled",
             failed_reason="user_cancelled",
             clear_current_step=True,
+        )
+        self.session_store.append_stream_event(
+            session_id=session_id,
+            payload={"event_type": "done", "done": True, "cancelled": True},
         )
         self.session_store.append_event(
             session_id=session_id,

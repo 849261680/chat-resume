@@ -858,14 +858,16 @@ const RD = {
   dark: '#282b31',
 } as const
 
-// 用于从维度平均分或结论等级推导综合评分。
-function computeOverallScore(dimensions: ReportData['dimensions'] = [], level?: string): number {
-  const scored = (dimensions ?? []).filter(d => typeof d.score === 'number')
+type ReportTranslator = ReturnType<typeof useTranslations<'interview.report'>>
+
+// 用于仅从有效维度分数计算综合评分。
+function computeOverallScore(dimensions: ReportData['dimensions'] = []): number | null {
+  const scored = (dimensions ?? []).filter(d => typeof d.score === 'number' && d.score >= 1 && d.score <= 5)
   if (scored.length > 0) {
     const avg = scored.reduce((s, d) => s + (d.score || 0), 0) / scored.length
     return Math.round(avg * 20)
   }
-  return level === 'strong' ? 85 : level === 'risky' ? 55 : 70
+  return null
 }
 
 // 用于把日期格式化为报告头部展示文本。
@@ -878,27 +880,19 @@ function formatReportDate(value?: string): string {
 }
 
 // 用于计算报告头部展示的面试时长。
-function reportDuration(session?: InterviewSession): string {
-  if (!session?.started_at) return '60分钟'
+function reportDuration(t: ReportTranslator, session?: InterviewSession): string {
+  if (!session?.started_at) return '—'
   const start = new Date(session.started_at.includes('Z') ? session.started_at : `${session.started_at}Z`).getTime()
   const endValue = session.ended_at || session.started_at
   const end = new Date(endValue.includes('Z') ? endValue : `${endValue}Z`).getTime()
-  if (Number.isNaN(start) || Number.isNaN(end)) return '60分钟'
+  if (Number.isNaN(start) || Number.isNaN(end)) return '—'
   const minutes = Math.max(1, Math.round((end - start) / 60000))
-  return `${minutes}分钟`
+  return t('minutes', { count: minutes })
 }
 
 // 用于把报告中的首个岗位名称作为标题。
-function reportTitle(data: ReportData, session?: InterviewSession): string {
-  return data.job_match?.target_title || session?.target_title || '综合面试'
-}
-
-// 用于给单题估算 10 分制分数。
-function turnScore(turn: InterviewSession['turns'][number], rewrite?: NonNullable<ReportData['answer_rewrites']>[number]): number {
-  if (!turn.answer?.trim()) return 0
-  if ((turn.evaluation?.gaps || []).length > 0 || rewrite?.original_problem) return 2
-  if (turn.evaluation?.summary) return 6
-  return 5
+function reportTitle(t: ReportTranslator, data: ReportData, session?: InterviewSession): string {
+  return data.job_match?.target_title || session?.target_title || t('general')
 }
 
 // 用于渲染报告头部的元信息行。
@@ -916,15 +910,16 @@ function ScreenshotInfoItem({ icon, label, value }: { icon: string; label: strin
 
 
 // 用于把分数映射成等级文案。
-function scoreGrade(score: number): string {
-  if (score >= 80) return '优秀'
-  if (score >= 60) return '良好'
-  if (score >= 40) return '待提升'
-  return '较弱'
+function scoreGrade(t: ReportTranslator, score: number): string {
+  if (score >= 80) return t('excellent')
+  if (score >= 60) return t('good')
+  if (score >= 40) return t('improve')
+  return t('weak')
 }
 
 // 用于渲染环形评分图，分数等级标注在圆心内。
 function ScoreRing({ score }: { score: number }) {
+  const t = useTranslations('interview.report')
   const size = 196
   const strokeWidth = 13
   const r = size / 2 - strokeWidth / 2 - 3
@@ -933,7 +928,7 @@ function ScoreRing({ score }: { score: number }) {
   const circumference = 2 * Math.PI * r
   const dashoffset = circumference * (1 - Math.max(0, Math.min(100, score)) / 100)
   const ringColor = score >= 70 ? RD.green : score >= 40 ? '#f59e0b' : RD.red
-  const grade = scoreGrade(score)
+  const grade = scoreGrade(t, score)
 
   return (
     <svg
@@ -969,8 +964,9 @@ function ScoreRing({ score }: { score: number }) {
 }
 
 // 用于渲染报告头部右侧的得分概览。
-function ScreenshotScorePanel({ score, verdict }: { score: number; verdict: string }) {
-  const ringColor = score >= 70 ? RD.green : score >= 40 ? '#d97706' : RD.red
+function ScreenshotScorePanel({ score, verdict }: { score: number | null; verdict: string }) {
+  const t = useTranslations('interview.report')
+  const ringColor = score === null ? RD.textMuted : score >= 70 ? RD.green : score >= 40 ? '#d97706' : RD.red
 
   return (
     <aside style={{
@@ -985,7 +981,7 @@ function ScreenshotScorePanel({ score, verdict }: { score: number; verdict: stri
       {/* Header row */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 0 }}>
         <span style={{ fontSize: 11, fontWeight: 600, color: RD.textFaint, letterSpacing: '0.1em', textTransform: 'uppercase' }}>
-          报告概览
+          {t('overview')}
         </span>
         <span style={{
           fontSize: 11, fontWeight: 600, padding: '3px 9px',
@@ -994,20 +990,20 @@ function ScreenshotScorePanel({ score, verdict }: { score: number; verdict: stri
           color: ringColor,
           letterSpacing: '0.04em',
         }}>
-          AI 评估
+          {score === null ? t('assessment') : t('overall')}
         </span>
       </div>
 
       {/* Ring — flex:1 让它占满中间剩余空间并居中 */}
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '12px 0' }}>
-        <ScoreRing score={score} />
+        {score === null ? t('unscored') : <ScoreRing score={score} />}
       </div>
 
       {/* Verdict pinned to bottom, centered */}
       <div style={{ textAlign: 'center' }}>
         <div style={{ height: 1, background: RD.border, marginBottom: 16 }} />
         <span style={{ display: 'block', fontSize: 11, color: RD.textFaint, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 6 }}>
-          面试结论
+          {t('verdict')}
         </span>
         <strong style={{ fontSize: 17, color: ringColor, lineHeight: 1.3 }}>{verdict}</strong>
       </div>
@@ -1017,32 +1013,34 @@ function ScreenshotScorePanel({ score, verdict }: { score: number; verdict: stri
 
 // 用于渲染报告头部的简短结论文案。
 function reportHeroSummary(data: ReportData): string {
-  return data.candidate_verdict?.reason || data.interviewer_evaluation?.overall || data.summary || '本次报告已根据面试问答生成综合评估。'
+  return data.candidate_verdict?.reason || data.interviewer_evaluation?.overall || data.summary || '—'
 }
 
 // 用于渲染报告头部的结论标签。
-function reportVerdictLabel(data: ReportData): string {
-  return data.candidate_verdict?.label || data.candidate_verdict?.level || '已生成'
+function reportVerdictLabel(t: ReportTranslator, data: ReportData): string {
+  return data.candidate_verdict?.label || data.candidate_verdict?.level || t('unscored')
 }
 
 // 用于渲染报告头部的元信息网格。
 function ScreenshotHeroMetaGrid({ title, session, turns }: { title: string; session?: InterviewSession; turns: InterviewSession['turns'] }) {
+  const t = useTranslations('interview.report')
   return (
     <div className="report-meta-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', rowGap: 14, columnGap: 14 }}>
-      <ScreenshotInfoItem icon="▱" label="面试类型" value="综合面试" />
-      <ScreenshotInfoItem icon="▣" label="岗位名称" value={title} />
-      <ScreenshotInfoItem icon="◷" label="面试时长" value={reportDuration(session)} />
-      <ScreenshotInfoItem icon="▤" label="题目数量" value={`${turns.length}题`} />
-      <ScreenshotInfoItem icon="□" label="面试时间" value={formatReportDate(session?.ended_at || session?.started_at) || '-'} />
+      <ScreenshotInfoItem icon="▱" label={t('type')} value={t('general')} />
+      <ScreenshotInfoItem icon="▣" label={t('role')} value={title} />
+      <ScreenshotInfoItem icon="◷" label={t('duration')} value={reportDuration(t, session)} />
+      <ScreenshotInfoItem icon="▤" label={t('questions')} value={t('count', { count: turns.length })} />
+      <ScreenshotInfoItem icon="□" label={t('date')} value={formatReportDate(session?.ended_at || session?.started_at) || '-'} />
     </div>
   )
 }
 
 // 用于渲染截图顶部的报告横幅。
 function ScreenshotReportHero({ data, session, turns }: { data: ReportData; session?: InterviewSession; turns: InterviewSession['turns'] }) {
-  const title = reportTitle(data, session)
-  const score = computeOverallScore(data.dimensions, data.candidate_verdict?.level)
-  const verdict = reportVerdictLabel(data)
+  const t = useTranslations('interview.report')
+  const title = reportTitle(t, data, session)
+  const score = computeOverallScore(data.dimensions)
+  const verdict = reportVerdictLabel(t, data)
   return (
     <section style={{ position: 'relative', padding: '54px 56px 46px', overflow: 'hidden', background: 'linear-gradient(180deg, #FFFFFF 0%, #FAFAFA 100%)', borderBottom: `1px solid ${RD.border}` }}>
       <div aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, width: 8, height: '100%', background: RD.yellow }} />
@@ -1051,7 +1049,7 @@ function ScreenshotReportHero({ data, session, turns }: { data: ReportData; sess
         <div>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, border: `1px solid ${RD.border}`, borderRadius: 999, background: '#fff', color: RD.textMuted, fontSize: 13, fontWeight: 800, padding: '7px 12px', marginBottom: 22 }}>
             <span style={{ width: 8, height: 8, borderRadius: '50%', background: RD.yellow }} />
-            AI 面试报告
+            {t('title')}
           </div>
           <h1 style={{ margin: '0 0 18px', fontSize: 36, lineHeight: 1.2, fontWeight: 800, color: RD.text }}>{title}</h1>
           <p style={{ margin: '0 0 30px', maxWidth: 720, color: RD.textMuted, fontSize: 16, lineHeight: 1.8 }}>{reportHeroSummary(data)}</p>
@@ -1075,6 +1073,7 @@ function ScreenshotSectionTitle({ icon, title }: { icon: string; title: string }
 
 // 用于渲染带标题的彩色列表卡片。
 function ScreenshotListCard({ title, icon, items, tone }: { title: string; icon: string; items: string[]; tone: 'amber' | 'green' }) {
+  const t = useTranslations('interview.report')
   const color = tone === 'green' ? RD.green : RD.amber
   const bg = tone === 'green' ? RD.greenLight : RD.amberLight
   const border = tone === 'green' ? '#A8EFD2' : 'rgba(0,82,255,0.24)'
@@ -1085,7 +1084,7 @@ function ScreenshotListCard({ title, icon, items, tone }: { title: string; icon:
         <strong style={{ fontSize: 16 }}>{title}</strong>
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {(items.length > 0 ? items : ['无']).map((item, index) => (
+        {(items.length > 0 ? items : [t('none')]).map((item, index) => (
           <div key={index} style={{ display: 'flex', gap: 10, color: RD.textMuted, fontSize: 14, lineHeight: 1.65 }}>
             <span style={{ color, flexShrink: 0 }}>•</span>
             <span>{item}</span>
@@ -1098,35 +1097,37 @@ function ScreenshotListCard({ title, icon, items, tone }: { title: string; icon:
 
 // 用于给学习优先级标签选择报告色彩。
 function learningLevelStyle(level: string): { bg: string; color: string } {
-  if (level === '高') return { bg: RD.redLight, color: RD.red }
-  if (level === '低') return { bg: RD.blueLight, color: RD.blue }
+  if (level === '高' || level === 'High') return { bg: RD.redLight, color: RD.red }
+  if (level === '低' || level === 'Low') return { bg: RD.blueLight, color: RD.blue }
   return { bg: RD.yellowLight, color: RD.amber }
 }
 
 // 用于把旧报告中的训练建议兜底转成学习规划。
-function reportLearningPlan(data: ReportData): ReportLearningPlan {
+function reportLearningPlan(t: ReportTranslator, data: ReportData): ReportLearningPlan {
   const priorities = data.learning_plan?.learning_priorities || []
   const roadmap = data.learning_plan?.improvement_roadmap || []
   if (priorities.length > 0 || roadmap.length > 0) return { learning_priorities: priorities, improvement_roadmap: roadmap }
   if ((data.next_training_plan || []).length === 0) return { learning_priorities: [], improvement_roadmap: [] }
   return {
     learning_priorities: [],
-    improvement_roadmap: [{ phase: '立即行动', timeframe: '1-2周', items: data.next_training_plan || [] }],
+    improvement_roadmap: [{ phase: t('immediate'), timeframe: '', items: data.next_training_plan || [] }],
   }
 }
 
 // 用于渲染学习重点标签。
 function ScreenshotLearningPriority({ priority }: { priority: ReportLearningPriority }) {
+  const t = useTranslations('interview.report')
   const style = learningLevelStyle(priority.level)
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', borderRadius: 999, background: style.bg, color: style.color, fontSize: 15, fontWeight: 800, padding: '8px 16px' }}>
-      {priority.topic}（{priority.level || '中'}）
+      {priority.topic}{priority.level && t('parentheses', { value: priority.level })}
     </span>
   )
 }
 
 // 用于渲染学习路线图中的一个阶段。
 function ScreenshotRoadmapPhase({ phase, isLast }: { phase: ReportRoadmapPhase; isLast: boolean }) {
+  const t = useTranslations('interview.report')
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '44px 1fr', gap: 12, position: 'relative' }}>
       {!isLast && <div style={{ position: 'absolute', left: 20, top: 34, bottom: -24, width: 3, background: RD.yellow }} />}
@@ -1134,7 +1135,7 @@ function ScreenshotRoadmapPhase({ phase, isLast }: { phase: ReportRoadmapPhase; 
       <div style={{ paddingBottom: isLast ? 0 : 22 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 12 }}>
           <strong style={{ color: RD.text, fontSize: 17 }}>{phase.phase}</strong>
-          <span style={{ color: RD.textFaint, fontSize: 14 }}>（{phase.timeframe || '按计划'}）</span>
+          <span style={{ color: RD.textFaint, fontSize: 14 }}>{phase.timeframe && t('parentheses', { value: phase.timeframe })}</span>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {(phase.items || []).map((item, index) => (
@@ -1168,13 +1169,14 @@ function ScreenshotLearningIllustration() {
 
 // 用于渲染报告中的学习规划与建议。
 function ScreenshotLearningPlanSection({ plan }: { plan: ReportLearningPlan }) {
+  const t = useTranslations('interview.report')
   if ((plan.learning_priorities || []).length === 0 && (plan.improvement_roadmap || []).length === 0) return null
   return (
     <section style={{ marginBottom: 46 }}>
-      <ScreenshotSectionTitle icon="▱" title="学习规划与建议" />
+      <ScreenshotSectionTitle icon="▱" title={t('plan')} />
       {(plan.learning_priorities || []).length > 0 && (
         <>
-          <h3 style={{ margin: '8px 0 14px', color: RD.text, fontSize: 17 }}>学习重点推荐</h3>
+          <h3 style={{ margin: '8px 0 14px', color: RD.text, fontSize: 17 }}>{t('focus')}</h3>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, marginBottom: 30 }}>
             {(plan.learning_priorities || []).map((priority, index) => (
               <ScreenshotLearningPriority key={`${priority.topic}-${index}`} priority={priority} />
@@ -1184,7 +1186,7 @@ function ScreenshotLearningPlanSection({ plan }: { plan: ReportLearningPlan }) {
       )}
       <div className="report-hero-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 420px', gap: 36, alignItems: 'center' }}>
         <div>
-          <h3 style={{ margin: '0 0 18px', color: RD.text, fontSize: 17 }}>提升路线图</h3>
+          <h3 style={{ margin: '0 0 18px', color: RD.text, fontSize: 17 }}>{t('roadmap')}</h3>
           {(plan.improvement_roadmap || []).map((phase, index, phases) => (
             <ScreenshotRoadmapPhase key={`${phase.phase}-${index}`} phase={phase} isLast={index === phases.length - 1} />
           ))}
@@ -1210,28 +1212,28 @@ function ScreenshotTextBlock({ icon, title, children }: { icon: string; title: s
 
 // 用于渲染截图风格的单题报告。
 function ScreenshotQuestionReview({ turn, index, rewrite }: { turn: InterviewSession['turns'][number]; index: number; rewrite?: NonNullable<ReportData['answer_rewrites']>[number] }) {
-  const thinking = turn.evaluation?.advice || '采用总-分-总结构：先给结论，再按背景、技术动作、结果证据展开，最后回扣岗位要求。'
+  const t = useTranslations('interview.report')
+  const thinking = turn.evaluation?.advice || '—'
   return (
     <article style={{ borderTop: `1px solid ${RD.border}`, padding: '28px 30px 38px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 26 }}>
-        <span style={{ background: RD.yellowLight, color: RD.amber, borderRadius: 4, padding: '6px 12px', fontSize: 14, fontWeight: 800 }}>第 {index + 1} 题</span>
-        <strong style={{ color: RD.red, fontSize: 22 }}>{turnScore(turn, rewrite)} / 10 分</strong>
+        <span style={{ background: RD.yellowLight, color: RD.amber, borderRadius: 4, padding: '6px 12px', fontSize: 14, fontWeight: 800 }}>{t('question', { count: index + 1 })}</span>
       </div>
       <p style={{ margin: '0 0 22px', color: RD.text, fontSize: 16, lineHeight: 1.8, fontWeight: 700 }}>{turn.question}</p>
       <div style={{ marginBottom: 22 }}>
-        <strong style={{ display: 'block', marginBottom: 10, color: RD.text, fontSize: 15 }}>您的回答：</strong>
+        <strong style={{ display: 'block', marginBottom: 10, color: RD.text, fontSize: 15 }}>{t('answer')}</strong>
         <div style={{ background: '#F3F3F3', borderRadius: 8, padding: '18px 20px', color: RD.textMuted, fontSize: 15, lineHeight: 1.8 }}>
-          {turn.answer || '（候选人未作答）'}
+          {turn.answer || t('unanswered')}
         </div>
       </div>
-      <ScreenshotTextBlock icon="□" title="面试官点评">
-        {turn.evaluation?.summary || rewrite?.original_problem || '该题暂无单独点评。'}
+      <ScreenshotTextBlock icon="□" title={t('feedback')}>
+        {turn.evaluation?.summary || rewrite?.original_problem || t('missing')}
       </ScreenshotTextBlock>
-      <ScreenshotTextBlock icon="○" title="参考思路">
+      <ScreenshotTextBlock icon="○" title={t('approach')}>
         <div>{thinking}</div>
         {(turn.expected_points || []).length > 0 && (
           <div style={{ marginTop: 14 }}>
-            <strong style={{ display: 'block', color: RD.text, marginBottom: 8 }}>关键要点：</strong>
+            <strong style={{ display: 'block', color: RD.text, marginBottom: 8 }}>{t('keyPoints')}</strong>
             {(turn.expected_points || []).map((point, pointIndex) => (
               <div key={pointIndex} style={{ display: 'flex', gap: 10, marginTop: 8 }}>
                 <span style={{ color: RD.yellow }}>•</span>
@@ -1242,7 +1244,7 @@ function ScreenshotQuestionReview({ turn, index, rewrite }: { turn: InterviewSes
         )}
       </ScreenshotTextBlock>
       {rewrite?.recommended_answer && (
-        <ScreenshotTextBlock icon="▤" title="参考回答">
+        <ScreenshotTextBlock icon="▤" title={t('example')}>
           {rewrite.recommended_answer}
         </ScreenshotTextBlock>
       )}
@@ -1252,13 +1254,14 @@ function ScreenshotQuestionReview({ turn, index, rewrite }: { turn: InterviewSes
 
 // 用于渲染截图风格的完整面试报告。
 function ScreenshotReportPreview({ report, turns, session }: { report: InterviewSession['report_data']; turns: InterviewSession['turns']; session?: InterviewSession }) {
+  const t = useTranslations('interview.report')
   if (!report) return null
 
   const data = report as ReportData
   const evaluation = data.interviewer_evaluation
   const observations = evaluation?.key_observations || data.interviewer_risks || []
   const recommendations = evaluation?.core_recommendations || data.next_training_plan || []
-  const learningPlan = reportLearningPlan(data)
+  const learningPlan = reportLearningPlan(t, data)
   const rewrites = data.answer_rewrites || []
   const rewriteByIndex = Object.fromEntries(
     rewrites.filter(rewrite => typeof rewrite.turn_index === 'number').map(rewrite => [rewrite.turn_index!, rewrite]),
@@ -1283,13 +1286,13 @@ function ScreenshotReportPreview({ report, turns, session }: { report: Interview
       <ScreenshotReportHero data={data} session={session} turns={turns} />
       <main className="report-main" style={{ padding: '58px 54px 70px' }}>
         <section style={{ marginBottom: 40 }}>
-          <ScreenshotSectionTitle icon="▣" title="面试官评价" />
+          <ScreenshotSectionTitle icon="▣" title={t('evaluation')} />
           <p style={{ margin: '0 0 26px', color: RD.text, fontSize: 15, lineHeight: 1.9 }}>
-            {evaluation?.overall || data.candidate_verdict?.reason || data.summary || '本次面试报告暂无总体评价。'}
+            {evaluation?.overall || data.candidate_verdict?.reason || data.summary || '—'}
           </p>
           <div className="report-two-column" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
-            <ScreenshotListCard title="关键观察" icon="◎" items={observations} tone="amber" />
-            <ScreenshotListCard title="核心建议" icon="✓" items={recommendations} tone="green" />
+            <ScreenshotListCard title={t('observations')} icon="◎" items={observations} tone="amber" />
+            <ScreenshotListCard title={t('recommendations')} icon="✓" items={recommendations} tone="green" />
           </div>
         </section>
         <ScreenshotLearningPlanSection plan={learningPlan} />
@@ -1303,7 +1306,7 @@ function ScreenshotReportPreview({ report, turns, session }: { report: Interview
         ))}
       </main>
       <footer style={{ display: 'flex', justifyContent: 'center', gap: 52, padding: '0 0 44px' }}>
-        <button type="button" style={{ border: `1px solid ${RD.yellow}`, borderRadius: 8, background: RD.yellow, color: '#ffffff', padding: '10px 22px', fontSize: 16, fontWeight: 700 }}>下载报告</button>
+        <button type="button" style={{ border: `1px solid ${RD.yellow}`, borderRadius: 8, background: RD.yellow, color: '#ffffff', padding: '10px 22px', fontSize: 16, fontWeight: 700 }}>{t('download')}</button>
       </footer>
     </div>
     </>
@@ -1312,6 +1315,7 @@ function ScreenshotReportPreview({ report, turns, session }: { report: Interview
 
 // 用于在完成态展示已经生成的报告。
 function CompletedInterviewReview({ session }: { session: InterviewSession }) {
+  const t = useTranslations('interview.report')
   const report = session.report_data
   return (
     <div className="flex-1 overflow-y-auto" style={{ background: RD.bg }}>
@@ -1320,7 +1324,7 @@ function CompletedInterviewReview({ session }: { session: InterviewSession }) {
           <ScreenshotReportPreview report={report} turns={session.turns || []} session={session} />
         ) : (
           <div style={{ background: RD.surface, border: `1px solid ${RD.border}`, borderRadius: 8, color: RD.textMuted, fontSize: 14, margin: '0 auto', maxWidth: 960, padding: 24, textAlign: 'center' }}>
-            报告尚未生成，请回到面试中心生成报告。
+            {t('pending')}
           </div>
         )}
       </div>

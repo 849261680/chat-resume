@@ -37,6 +37,12 @@ class StreamingSseSession {
     this.fallbackToolName = fallbackToolName
   }
 
+  // 新连接从上个完整事件开始，不拼接断开时的半行。
+  resetFrame() {
+    this.buffer = ''
+    this.pendingSseEventId = null
+  }
+
   // 用于推入网络 chunk 并返回已完成 data 帧的规约结果。
   pushChunk(chunk: string): StreamingSseReduction[] {
     this.buffer += chunk

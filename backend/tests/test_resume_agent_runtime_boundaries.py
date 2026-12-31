@@ -2962,3 +2962,22 @@ async def test_rejection_skips_already_prepared_sdk_retry_until_next_user_turn()
     assert await stage.prepare_sdk_tool_approval(**args, call_id="four", tool_input=other)
     _build_test_turn_inputs(agent, user_message="Try again", context=context, state=_new_test_stream_state())
     assert await stage.prepare_sdk_tool_approval(**args, call_id="five", tool_input=retry)
+
+
+@pytest.mark.asyncio
+async def test_provider_stop_error_cannot_complete_stream():
+    """供应商错误即使转换成了可见提示，也不能正常结束回复。"""
+    agent = ResumeAgent()
+    stage = ResumeToolExecutionStage()
+    error = AssistantMessage(content=[], stop_reason="error", error_message="fixture")
+    runner = ResumeAgentRunner(
+        agent_loop=ResumeAgentLoop(stream_fn=FakeLoopStream([error]), tool_stage=stage),
+        turn_context_builder=ResumeTurnContextBuilder(tool_stage=stage),
+        lifecycle=ResumeRunLifecycle(model_name_provider=lambda: "fixture"),
+        model_name_provider=lambda: "fixture",
+    )
+    with pytest.raises(RuntimeError, match="Model stream interrupted"):
+        async for _ in runner.run_stream(
+            agent=agent.definition, user_message="分析", context={"resume_content": {}},
+        ):
+            pass

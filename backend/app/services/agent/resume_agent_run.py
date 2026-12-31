@@ -104,7 +104,7 @@ class ResumeAgentRunOrchestrator:
 
     def resume_session(self, *, session_id: str, user_id: int) -> dict[str, Any]:
         """用于恢复因工具确认中断而暂停的简历 Agent session。"""
-        store = AgentSessionStore(self.db)
+        store = AgentSessionStore(self.db, commit=False)
         session = store.get_session(session_id)
         self._ensure_resume_session_access(session, session_id=session_id, user_id=user_id)
         resume_id = self._resume_id_from_session(session, session_id=session_id)
@@ -115,9 +115,13 @@ class ResumeAgentRunOrchestrator:
             resume_id=resume_id,
             user_id=user_id,
         )
+        revision = resume.revision
         persistence = ResumeAgentPersistence(resume_service)
         resume_content = persistence.load_resume_content(resume)
         original_resume = deepcopy(resume_content)
+
+        if (session.metadata_json or {}).get("resume_revision", 1) != revision:
+            raise HTTPException(409, "简历已更新，请根据最新版重新生成建议。")
 
         result = ResumeAgentHarness(self.db, session_store=store).resume_session(
             session_id=session_id,
@@ -125,6 +129,7 @@ class ResumeAgentRunOrchestrator:
             allowed_sections=persistence.allowed_sections(resume_content),
         )
         if not result["success"]:
+            self.db.commit()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=result["message"],
@@ -133,6 +138,8 @@ class ResumeAgentRunOrchestrator:
         latest_resume_content = result["resume_content"]
         if result.get("applied"):
             persistence.persist_resume_if_changed(
+                owner_id=user_id,
+                revision=revision,
                 resume_id=resume_id,
                 latest_resume_content=latest_resume_content,
                 original_resume=original_resume,
@@ -141,7 +148,7 @@ class ResumeAgentRunOrchestrator:
             from app.services.resume_progress import fingerprint
             if fingerprint(resume.content or {}) != fingerprint(original_resume):
                 resume.applied_digest = fingerprint(resume.content or {})
-                self.db.commit()
+        self.db.commit()
 
         logger.info("Resume agent session resumed applied=%s", bool(result.get("applied")))
         return {
@@ -208,10 +215,22 @@ class ResumeAgentRunOrchestrator:
                 ):
                     yield event
             except HTTPException as exc:
-                yield stream_error_event(str(exc.detail))
-            except Exception as exc:
+                yield self._record_stream_failure(session_id, str(exc.detail))
+            except Exception:
                 logger.exception("Resume agent stream failed")
-                yield stream_error_event(f"AI服务暂时不可用: {exc}")
+                yield self._record_stream_failure(session_id, "AI服务暂时不可用，请稍后重试。")
+
+    def _record_stream_failure(self, session_id: str, message: str) -> ResumeStreamEvent:
+        """保留已提交的修改，让实时连接与回放读到同一条失败终帧。"""
+        self.db.rollback()
+        error = stream_error_event(message)
+        store = AgentSessionStore(self.db)
+        session = store.get_session(session_id)
+        if not session:
+            return error
+        if session.status != "failed":
+            store.update_status(session_id, "failed", failed_reason=message)
+        return self._record_stream_event(store, session_id=session_id, event=error)
 
     async def _run_stream(
         self,
@@ -227,6 +246,7 @@ class ResumeAgentRunOrchestrator:
             resume_id=request.resume_id,
             user_id=request.user_id,
         )
+        revision = resume.revision
         persistence = ResumeAgentPersistence(resume_service)
         resume_content = persistence.load_resume_content(resume)
         original_resume = deepcopy(resume_content)
@@ -235,6 +255,7 @@ class ResumeAgentRunOrchestrator:
 
         self._create_session(
             harness,
+            revision=revision,
             request=request,
             session_id=session_id,
         )
@@ -246,7 +267,7 @@ class ResumeAgentRunOrchestrator:
 
         latest_resume_content = None
         saved_content = original_resume
-        confirmed = failed = False
+        confirmed = False
         async for event in self._run_harness_stream(
             harness=harness,
             resume_service=resume_service,
@@ -258,7 +279,6 @@ class ResumeAgentRunOrchestrator:
             if event.get("internal_only"):
                 continue
             confirmed |= bool(event.get("tool_confirmed"))
-            failed |= bool(event.get("error"))
             latest_resume_content = self._latest_resume_content(
                 event,
                 latest_resume_content,
@@ -267,11 +287,16 @@ class ResumeAgentRunOrchestrator:
             confirmed_content = event.get("resume_content")
             if event.get("tool_confirmed") and isinstance(confirmed_content, dict):
                 snapshot = deepcopy(confirmed_content)
-                persistence.persist_resume_if_changed(
+                next_revision = persistence.persist_resume_if_changed(
+                    owner_id=request.user_id,
+                    revision=revision,
                     resume_id=request.resume_id,
                     latest_resume_content=snapshot,
                     original_resume=saved_content,
                 )
+                if next_revision != revision:
+                    revision = next_revision
+                    self._commit_revision(store, session_id, revision)
                 saved_content = latest_resume_content = snapshot
             yield self._record_stream_event(
                 store,
@@ -279,11 +304,16 @@ class ResumeAgentRunOrchestrator:
                 event=event,
             )
 
-        persistence.persist_resume_if_changed(
+        next_revision = persistence.persist_resume_if_changed(
+            owner_id=request.user_id,
+            revision=revision,
             resume_id=request.resume_id,
             latest_resume_content=latest_resume_content,
             original_resume=saved_content,
         )
+        if next_revision != revision:
+            revision = next_revision
+            self._commit_revision(store, session_id, revision)
         persistence.sync_visibility_if_changed(
             resume=resume,
             resume_id=request.resume_id,
@@ -291,10 +321,10 @@ class ResumeAgentRunOrchestrator:
             latest_resume_content=latest_resume_content,
         )
         from app.services.resume_progress import fingerprint
-        if not failed and (confirmed or request.client_request_id == "ai_first_analysis"):
+        if confirmed or request.client_request_id == "ai_first_analysis":
             self.db.refresh(resume)
             digest = fingerprint(resume.content or {})
-            if confirmed and digest != fingerprint(original_resume):
+            if confirmed and resume.revision == revision and digest != fingerprint(original_resume):
                 resume.applied_digest = digest
             if request.client_request_id == "ai_first_analysis":
                 resume.analyzed_digest = fingerprint(original_resume)
@@ -344,15 +374,24 @@ class ResumeAgentRunOrchestrator:
         async for event in event_stream:
             yield event
 
+    def _commit_revision(self, store: AgentSessionStore, session_id: str, revision: int) -> None:
+        """将连续确认的下一次基线与正文一同提交。"""
+        session = store.get_session(session_id)
+        assert session is not None
+        session.metadata_json = {**(session.metadata_json or {}), "resume_revision": revision}
+        self.db.commit()
+
     @staticmethod
     def _create_session(
         harness: ResumeAgentHarness,
         *,
+        revision: int,
         request: ResumeAgentStreamInput,
         session_id: str,
     ) -> None:
         """用于创建持久化 session 并记录首条用户消息。"""
         harness.create_resume_session(
+            revision=revision,
             session_id=session_id,
             user_id=request.user_id,
             resume_id=request.resume_id,

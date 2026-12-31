@@ -11,9 +11,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { useTranslations } from 'next-intl'
 
-import type { Resume } from '@/lib/api'
+import { ResumeConflictError, type Resume } from '@/lib/api'
 
-export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'success' | 'error'
+export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'success' | 'error' | 'conflict'
 
 const AUTO_SAVE_DELAY = 1500
 
@@ -33,13 +33,20 @@ export function useResumeAutoSave({ setResume, saveResume }: UseResumeAutoSaveOp
   const statusResetTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const resumeRef = useRef<Resume | null>(null)
   const hasUnsavedChangesRef = useRef(false)
+  const conflictRef = useRef(false)
   const savePromiseRef = useRef<Promise<void> | null>(null)
 
   /**
    * 在组件卸载时清理自动保存相关定时器，避免状态泄漏。
    */
   useEffect(() => {
+    // 离开页面前提醒用户备份尚未保存的修改。
+    const warn = (event: BeforeUnloadEvent) => {
+      if (hasUnsavedChangesRef.current) event.preventDefault()
+    }
+    window.addEventListener('beforeunload', warn)
     return () => {
+      window.removeEventListener('beforeunload', warn)
       if (autoSaveTimeoutRef.current) clearTimeout(autoSaveTimeoutRef.current)
       if (statusResetTimeoutRef.current) clearTimeout(statusResetTimeoutRef.current)
     }
@@ -51,6 +58,7 @@ export function useResumeAutoSave({ setResume, saveResume }: UseResumeAutoSaveOp
   const syncResumeSnapshot = useCallback((resume: Resume | null, options: { saved?: boolean } = {}) => {
     resumeRef.current = resume
     if (options.saved) {
+      conflictRef.current = false
       hasUnsavedChangesRef.current = false
       setAutoSaveStatus('idle')
     }
@@ -80,26 +88,28 @@ export function useResumeAutoSave({ setResume, saveResume }: UseResumeAutoSaveOp
       autoSaveTimeoutRef.current = null
     }
 
-    const snapshot = resumeRef.current
+    if (conflictRef.current) throw new ResumeConflictError()
+
+    // 请求期间继续输入时，只继承自己成功保存的版本，按顺序提交最新草稿。
     const saveTask = (async () => {
       setAutoSaveStatus('saving')
       try {
-        const savedResume = await saveResume(snapshot)
-        if (resumeRef.current?.id === savedResume.id && resumeRef.current === snapshot) {
-          resumeRef.current = savedResume
-          setResume(savedResume)
-          hasUnsavedChangesRef.current = false
-          setAutoSaveStatus('success')
-          scheduleStatusReset()
-        } else {
-          setAutoSaveStatus('pending')
+        while (resumeRef.current && hasUnsavedChangesRef.current) {
+          const snapshot: Resume = resumeRef.current
+          const saved = await saveResume(snapshot)
+          const current: Resume | null = resumeRef.current
+          if (!current || current.id !== saved.id) return
+          hasUnsavedChangesRef.current = current !== snapshot
+          resumeRef.current = current === snapshot ? saved : { ...current, revision: saved.revision }
+          setResume(resumeRef.current)
         }
-        if (showSuccessToast) {
-          toast.success(t('saveSuccess'))
-        }
+        setAutoSaveStatus('success')
+        scheduleStatusReset()
+        if (showSuccessToast) toast.success(t('saveSuccess'))
       } catch (error) {
-        setAutoSaveStatus('error')
-        toast.error(t('autoSaveError'))
+        conflictRef.current = error instanceof ResumeConflictError
+        setAutoSaveStatus(conflictRef.current ? 'conflict' : 'error')
+        if (!conflictRef.current) toast.error(t('autoSaveError'))
         throw error
       } finally {
         savePromiseRef.current = null
@@ -114,6 +124,7 @@ export function useResumeAutoSave({ setResume, saveResume }: UseResumeAutoSaveOp
    * 标记当前简历已有未保存修改，并启动防抖保存。
    */
   const scheduleAutoSave = useCallback(() => {
+    if (conflictRef.current) return
     if (autoSaveTimeoutRef.current) {
       clearTimeout(autoSaveTimeoutRef.current)
     }
@@ -130,13 +141,10 @@ export function useResumeAutoSave({ setResume, saveResume }: UseResumeAutoSaveOp
    * 用统一入口更新本地草稿，避免页面手动维护多个 ref。
    */
   const updateDraft = useCallback((updater: (resume: Resume) => Resume) => {
-    setResume((previousResume) => {
-      if (!previousResume) return previousResume
-      const updatedResume = updater(previousResume)
-      resumeRef.current = updatedResume
-      hasUnsavedChangesRef.current = true
-      return updatedResume
-    })
+    if (!resumeRef.current) return
+    resumeRef.current = updater(resumeRef.current)
+    hasUnsavedChangesRef.current = true
+    setResume(resumeRef.current)
     scheduleAutoSave()
   }, [scheduleAutoSave, setResume])
 
@@ -147,6 +155,6 @@ export function useResumeAutoSave({ setResume, saveResume }: UseResumeAutoSaveOp
     updateDraft,
     performAutoSave,
     scheduleAutoSave,
-    setAutoSaveStatus,
+    hasUnsavedChangesRef,
   }
 }

@@ -3,7 +3,7 @@ import { useCallback, useRef, useState } from 'react'
 import { API_BASE_URL } from '@/lib/httpClient'
 import { useLocale, useTranslations } from 'next-intl'
 import { commitCompletedStreamMessage } from './streamingCompletion'
-import { ResumeStreamingClient, ResumeStreamingHttpError } from './resumeStreamingClient'
+import { ResumeStreamingClient, ResumeStreamingHttpError, StreamInterruptedError } from './resumeStreamingClient'
 import { createStreamingUiSession, type StreamingUiSession } from './streamingUiSession'
 import { buildStreamingViewStatePatch } from './streamingViewState'
 import {
@@ -26,6 +26,7 @@ export interface ChatMessage {
 
 interface StreamingChatOptions {
   onMessage?: (message: ChatMessage) => void
+  onEditSaved?: (saved: boolean) => void
   onError?: (error: string) => void
   apiBaseUrl?: string
   onQrImages?: (images: string[]) => void
@@ -139,6 +140,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
 
   const {
     onMessage,
+    onEditSaved,
     onError,
     apiBaseUrl = API_BASE_URL,
     onQrImages,
@@ -167,9 +169,16 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
     lastEventIdRef.current = null
 
     // 创建中止控制器
-    abortControllerRef.current = new AbortController()
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+    let saved = false
     const clientRequestId = first ? 'ai_first_analysis' : createClientRequestId()
     const streamStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+
+    // 续写失败时保留已提交修改，不将错误伪装成一条成功的助手消息。
+    const fail = (reason: string) => {
+      onError?.(formatStreamError(saved ? t('savedReplyInterrupted') : reason, clientRequestId))
+    }
 
     try {
       // 转换聊天记录格式为后端需要的 OpenAI 格式
@@ -192,8 +201,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
             visibleModules,
             agentType,
             clientRequestId,
-            signal: abortControllerRef.current.signal,
+            signal: controller.signal,
           })) {
+            if (controller.signal.aborted) return
             const data = reduced.data
             const protocolState = reduced.state
             const previousEvents = reduced.previousEvents
@@ -228,12 +238,21 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
               })
             }
 
+            if (data.cancelled) {
+              onEditSaved?.(false)
+              return
+            }
             if (viewPatch.error) {
-              onError?.(formatStreamError(viewPatch.error, clientRequestId))
+              fail(viewPatch.error)
               return
             }
 
+            if (data.tool_confirmed && viewPatch.resumeContent) {
+              saved = true
+              onEditSaved?.(true)
+            }
             if (viewPatch.doneMessage) {
+              onEditSaved?.(false)
               logStreamPhase('done_received', streamStartedAt, clientRequestId, {
                 eventType,
                 hadContent: Boolean(viewPatch.doneMessage.content),
@@ -257,7 +276,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
                 setCurrentStreamingMessage('')
                 setStreamEvents([])
               })
-              return
+              return saved
             }
 
             if (viewPatch.sessionId) {
@@ -336,22 +355,24 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
           }
 
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
+      if (controller.signal.aborted) {
         debugStreamLog('Streaming aborted', { clientRequestId })
       } else {
         console.error('Streaming error:', { error, clientRequestId })
         const errorMessage = error instanceof ResumeStreamingHttpError && error.status === 401
           ? t('authExpired')
           : error instanceof Error ? error.message : 'Unknown streaming error'
-        onError?.(formatStreamError(errorMessage, clientRequestId))
+        fail(error instanceof StreamInterruptedError ? t('replyInterrupted') : errorMessage)
       }
     } finally {
-      uiSession.reset()
-      setIsStreaming(false)
-      setCurrentStreamingMessage('')
-      setStreamEvents([])
-      setSessionId(null)
-      abortControllerRef.current = null
+      if (abortControllerRef.current === controller) {
+        uiSession.reset()
+        setIsStreaming(false)
+        setCurrentStreamingMessage('')
+        setStreamEvents([])
+        setSessionId(null)
+        abortControllerRef.current = null
+      }
     }
   }
 
@@ -367,9 +388,8 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       }
       if (sid !== uiSession.sessionId()) return
     }
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort()
-    }
+    abortControllerRef.current?.abort()
+    onEditSaved?.(false)
     uiSession.reset()
     setIsStreaming(false)
     setCurrentStreamingMessage('')
@@ -399,8 +419,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       confirmed,
       source,
       feedback,
-    }).catch(() => {
-      onError?.(t('confirmationFailed'))
+    }).catch(error => {
+      const conflict = error instanceof ResumeStreamingHttpError && error.status === 409
+      onError?.(t(conflict ? 'confirmationConflict' : 'confirmationFailed'))
       return null
     })
     if (!result || !sid || sid !== uiSession.sessionId()) return

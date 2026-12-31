@@ -183,3 +183,170 @@ async function reviewEdit(page: Page, reopen: boolean) {
 
 test('English edit is reviewed and saved in one tab', async ({ page }) => reviewEdit(page, false))
 test('English edit can be accepted from a restored tab', async ({ page }) => reviewEdit(page, true))
+
+test('双窗口冲突后保留草稿，加载最新版并重新保存', async ({ page, context }) => {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.getByText('先跳过').click()
+  const second = await context.newPage()
+  await second.goto('/zh/resume/' + id + '/edit')
+  for (const tab of [page, second]) {
+    await tab.getByRole('button', { name: '个人', exact: true }).click()
+    await expect(tab.getByPlaceholder('请输入您的姓名')).toHaveValue(sample.personal_info.name)
+  }
+
+  // 从真实编辑入口触发防抖保存，按响应核对数据库。
+  const edit = async (tab: Page, name: string, status: number) => {
+    const response = tab.waitForResponse(r => r.request().method() === 'PUT'
+      && r.url().endsWith('/resumes/' + id))
+    await tab.getByPlaceholder('请输入您的姓名').fill(name)
+    expect((await response).status()).toBe(status)
+  }
+  await edit(page, 'First writer', 200)
+  await edit(second, 'Local draft', 409)
+  checkRecord(id, 'First writer')
+  const input = second.getByPlaceholder('请输入您的姓名')
+  await expect(input).toHaveValue('Local draft')
+  await input.fill('Edited after conflict')
+  await second.getByRole('button', { name: '保留草稿并加载最新版' }).click()
+  await expect(input).toHaveValue('First writer')
+  await expect(second.getByRole('textbox', { name: /本页草稿备份/ })).toHaveValue(/Edited after conflict/)
+  await edit(second, 'Merged name', 200)
+  checkRecord(id, 'Merged name')
+  await second.reload()
+  await checkPreview(second, 'Merged name')
+})
+
+test('保存请求在途时继续输入会基于成功返回的版本接续保存', async ({ page }) => {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.getByText('先跳过').click()
+  await page.getByRole('button', { name: '个人', exact: true }).click()
+  const input = page.getByPlaceholder('请输入您的姓名')
+  const path = '**/api/resumes/' + id
+  const revisions: number[] = []
+  // 首次 PUT 已提交但暂缓把响应送回编辑器，确保新输入与响应重叠。
+  await page.route(path, async route => {
+    if (route.request().method() !== 'PUT') return route.fallback()
+    revisions.push(route.request().postDataJSON().revision)
+    const response = await route.fetch()
+    if (revisions.length === 1) await input.fill('Latest draft')
+    await route.fulfill({ response })
+  })
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT'
+    && r.url().endsWith('/resumes/' + id) && revisions.length === 2)
+  await input.fill('Draft in flight')
+  expect((await saved).status()).toBe(200)
+  expect(revisions).toEqual([1, 2])
+  await expect(input).toHaveValue('Latest draft')
+  checkRecord(id, 'Latest draft')
+})
+
+// 首轮确认后延迟续写，使已落库和整轮终止两个状态可分别观察。
+async function startContinuation(page: Page, mode: string) {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.goto('/en/resume/' + id + '/edit?firstRun=1')
+  await page.getByPlaceholder('Paste the job description (JD)...').fill('Built Python APIs. QA continuation ' + mode)
+  await page.getByRole('button', { name: 'Start analysis' }).click()
+  const accept = page.getByRole('button', { name: 'Accept change' })
+  await expect(accept).toBeEnabled({ timeout: 20000 })
+  if (mode === 'restore interrupt') await page.reload()
+  await accept.click({ timeout: 20000 })
+  await expect(page.locator('.preview-panel')).toContainText('Built Python APIs at Example Labs.')
+  return id
+}
+
+test('首轮确认后续写失败不会同时显示完成', async ({ page }) => {
+  const id = await startContinuation(page, 'interrupt')
+  await expect(page.getByPlaceholder('Type a message...')).toBeEnabled({ timeout: 15000 })
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+  await expect(page.getByText(/Your edit was saved/).first()).toBeVisible()
+  expect(JSON.parse(inspect('read', id)).work_experience[0].highlights).toHaveLength(1)
+})
+
+test('首轮确认后丢失终帧时回放失败，刷新后可以继续且不重复保存', async ({ page }) => {
+  const requests: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/confirm-tool')) requests.push('accept')
+    if (path.endsWith('/chat/stream') && request.method() === 'POST') {
+      requests.push(request.headers()['last-event-id'] ? 'replay' : 'start')
+    }
+  })
+  const id = await startContinuation(page, 'interrupt drop terminal')
+  const notice = page.getByText(/Your edit was saved/)
+  await expect(notice).toBeVisible({ timeout: 15000 })
+  expect(requests).toEqual(['start', 'accept', 'replay'])
+  const url = 'http://127.0.0.1:18080/api/resumes/' + id
+  const saved = await (await page.request.get(url)).json()
+  await page.reload()
+  await expect(notice).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Accept change' })).toHaveCount(0)
+  await page.getByPlaceholder('Type a message...').fill('Continue the analysis')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.getByTestId('resume-chat-messages')).toContainText('OrbitKit', { timeout: 15000 })
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+  expect(requests).toEqual(['start', 'accept', 'replay', 'start'])
+  expect((await (await page.request.get(url)).json()).revision).toBe(saved.revision)
+})
+
+test('首轮确认卡刷新后从只读事件中恢复续写失败', async ({ page }) => {
+  await startContinuation(page, 'restore interrupt')
+  await expect(page.getByText(/Your edit was saved/)).toBeVisible({ timeout: 15000 })
+  await expect(page.getByPlaceholder('Type a message...')).toBeEnabled()
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+})
+
+test('首轮确认成功后等到完整回复才显示完成', async ({ page }) => {
+  await startContinuation(page, 'success')
+  const success = page.getByText('First role optimization complete')
+  await expect(success).toHaveCount(0)
+  await expect(success).toBeVisible({ timeout: 15000 })
+  await expect(page.getByTestId('resume-chat-messages')).toContainText('OrbitKit')
+  await expect(page.getByText(/Your edit was saved/)).toHaveCount(0)
+})
+
+test('首轮确认后主动停止不显示成功或失败', async ({ page }) => {
+  const id = await startContinuation(page, 'stop early')
+  await page.getByRole('button', { name: 'Stop agent' }).click()
+  await expect(page.getByPlaceholder('Type a message...')).toBeEnabled()
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
+  await expect(page.getByText(/Your edit was saved/)).toHaveCount(0)
+  expect(JSON.parse(inspect('read', id)).work_experience[0].highlights).toHaveLength(1)
+})
+
+test('旧接口不返回版本时保留未提交草稿，读取新版后才能恢复保存', async ({ page }) => {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.getByText('先跳过').click()
+  const path = '**/api/resumes/' + id
+  let writes = 0
+  await page.route(path, async route => {
+    if (route.request().method() === 'GET') {
+      const response = await route.fetch()
+      const json = await response.json()
+      delete json.revision
+      return route.fulfill({ response, json })
+    }
+    if (route.request().method() === 'PUT') writes++
+    return route.fallback()
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '个人', exact: true }).click()
+  const input = page.getByPlaceholder('请输入您的姓名')
+  await input.fill('Local only')
+  const recover = page.getByRole('button', { name: '保留草稿并加载最新版' })
+  await expect(recover).toBeVisible()
+  expect(writes).toBe(0)
+  await page.unroute(path)
+  await recover.click()
+  await expect(input).toHaveValue(sample.personal_info.name)
+  await expect(page.getByRole('textbox', { name: /本页草稿备份/ })).toHaveValue(/Local only/)
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT'
+    && r.url().endsWith('/resumes/' + id))
+  await input.fill('Recovered')
+  expect((await saved).status()).toBe(200)
+  checkRecord(id, 'Recovered')
+})

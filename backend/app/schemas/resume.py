@@ -610,6 +610,8 @@ class ResumeCreate(BaseModel):
 
 
 class ResumeUpdate(BaseModel):
+    # 旧客户端只能基于初始版本提交，禁止从数据库自动补齐最新版本。
+    revision: int = Field(default=1, strict=True, ge=1, le=2147483646)
     model_config = ConfigDict(from_attributes=True)
 
     title: Optional[str] = None
@@ -618,6 +620,7 @@ class ResumeUpdate(BaseModel):
 
 
 class ResumeResponse(BaseModel):
+    revision: int
     id: int
     title: str
     content: ResumeContent
@@ -632,6 +635,8 @@ class ResumeResponse(BaseModel):
 
 class ResumeListItem(BaseModel):
     """列表页轻量响应。"""
+
+    revision: int
 
     id: int
     title: str

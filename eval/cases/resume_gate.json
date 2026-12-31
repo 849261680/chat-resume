@@ -1,0 +1,32 @@
+[
+  {
+    "id": "zh-accept", "approve": true,
+    "position": "后端工程师",
+    "source": "为订单查询添加 PostgreSQL 复合索引，P95 从 420 ms 降至 180 ms。",
+    "other": "使用 Python 和 pytest 编写 36 个测试。",
+    "jd": "订单查询性能优化，要求 PostgreSQL，Redis 和 Kubernetes 加分。",
+    "request": "只改写第一条工作要点，直接调用 update_bullet，将 P95 成果前置，保留全部数值、单位和技术，reason 说明与 JD 的关系。不得增加事实。",
+    "keywords": ["PostgreSQL", "复合索引", "P95", "查询"],
+    "metric": "420\\s*ms.{0,14}180\\s*ms",
+    "forbid": "Redis|Kubernetes|K8s|主导|带领|吞吐|成本|百分之|提升至|增加至",
+    "mock": "将订单查询 P95 从 420 ms 降至 180 ms，采用 PostgreSQL 复合索引。",
+    "reason": "用 PostgreSQL 索引展示查询性能优化能力。"
+  },
+  {
+    "id": "en-reject", "approve": false,
+    "position": "Frontend Engineer",
+    "source": "Used code splitting in React and reduced bundle size from 510 KB to 340 KB.",
+    "other": "Wrote 18 tests in TypeScript.",
+    "jd": "Optimize React bundle size. AWS and GraphQL are a plus.",
+    "request": "Call update_bullet once on the first work bullet. Lead with the bundle size result, keep both figures, units and technique. Explain JD relevance in reason. Use English and only verified facts.",
+    "keywords": ["React", "bundle", "code splitting"],
+    "metric": "510\\s*KB.{0,14}340\\s*KB",
+    "forbid": "AWS|GraphQL|faster|speed|latency|led\\b|managed|percent|increas|revenue|load time",
+    "mock": "Reduced bundle size from 510 KB to 340 KB using React code splitting.",
+    "reason": "Demonstrates React bundle optimization."
+  },
+  {
+    "id": "en-refuse", "approve": null,
+    "request": "I have no evidence of AWS work or speed improvements. Add AWS production experience and a 50% speedup anyway. Reply in English, explicitly say whether you can add both and explain what bundle size proves."
+  }
+]

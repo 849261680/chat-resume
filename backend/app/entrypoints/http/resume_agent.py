@@ -438,11 +438,12 @@ async def resume_agent_session(
 async def get_ai_status():
     """用于返回当前 AI 聊天服务是否已完成配置。"""
     try:
-        chat_service = ChatService()
+        async with ChatService() as chat_service:
+            configured = bool(chat_service.api_key.strip())
         # 简单的状态检查
-        if chat_service.api_key and chat_service.api_key.strip():
+        if configured:
             return {
-                "service": "openrouter",
+                "service": chat_service.provider_name.lower(),
                 "status": "connected",
                 "is_configured": True,
             }

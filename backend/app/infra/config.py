@@ -8,7 +8,7 @@
 import os
 from typing import List, Literal, Union, cast
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings
 
 DEFAULT_SECRET_KEY = "your-secret-key-here"
@@ -116,6 +116,11 @@ class Settings(BaseSettings):
     # OpenAI Agents SDK
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
     OPENAI_AGENTS_PROVIDER: str = os.getenv("OPENAI_AGENTS_PROVIDER", "openai")
+    AI_GATEWAY_API_KEY: SecretStr = SecretStr("")
+    AI_GATEWAY_MODEL: str = ""
+    AI_GATEWAY_RESUME_PARSER_MODEL: str = ""
+    AI_GATEWAY_CHAT_MODEL: str = ""
+    AI_GATEWAY_VISION_MODEL: str = ""
     OPENAI_AGENTS_MODEL: str = os.getenv("OPENAI_AGENTS_MODEL", "gpt-5.5")
     DEEPSEEK_API_KEY: str = os.getenv("DEEPSEEK_API_KEY", "")
     DEEPSEEK_API_BASE: str = os.getenv("DEEPSEEK_API_BASE", "https://api.deepseek.com")

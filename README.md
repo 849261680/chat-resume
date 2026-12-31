@@ -212,13 +212,17 @@ BACKEND_CORS_ORIGINS=http://localhost:3000,https://localhost:3000
 NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
+若要统一使用 [Vercel AI Gateway](docs/ai-gateway.md)，在后端设置
+`OPENAI_AGENTS_PROVIDER=gateway`、`AI_GATEWAY_API_KEY` 和 `AI_GATEWAY_MODEL`。
+该模式覆盖下方解析服务设置。只用 Token Pass 时必须创建限定用途的专用 key。
+
 将简历优化 Agent 切到 DeepSeek 官方 API 时，设置
 `OPENAI_AGENTS_PROVIDER=deepseek`、`OPENAI_AGENTS_MODEL=deepseek-v4-pro`，
 并填写 `DEEPSEEK_API_KEY`。该分支使用 OpenAI-compatible Chat Completions，
 默认用 `DEEPSEEK_THINKING_TYPE=disabled` 避免工具确认后的 reasoning_content 回放错误。
 
 当 `OPENAI_AGENTS_PROVIDER=deepseek` 时，上传简历的文本解析默认复用 DeepSeek 的密钥、地址与模型。
-可用 `DEEPSEEK_RESUME_PARSER_MODEL` 单独指定解析模型。其他情况下默认沿用 OpenRouter。
+可用 `DEEPSEEK_RESUME_PARSER_MODEL` 单独指定解析模型。OpenAI 模式下默认沿用 OpenRouter。
 设置 `RESUME_PARSER_PROVIDER=openrouter` 或 `deepseek` 可独立选择解析服务。
 解析失败时仅在本地提取基本信息，不向另一家服务转发简历。旧简历需重新上传。
 
@@ -273,7 +277,7 @@ uv run python ../eval/run_excellent_eval.py --cases excellent-002 --output ../ev
 ```
 
 默认 OpenAI provider 使用 `OPENAI_API_KEY`；切到 `OPENAI_AGENTS_PROVIDER=deepseek`
-时使用 `DEEPSEEK_API_KEY`。DeepSeek 兼容分支仍可本地评分，但不会上传 OpenAI 平台 trace。
+时使用 `DEEPSEEK_API_KEY`。Gateway 模式使用 `AI_GATEWAY_API_KEY`。DeepSeek 和 Gateway 均支持本地评分，关闭 OpenAI 平台 trace。
 
 可选能力按需配置：
 

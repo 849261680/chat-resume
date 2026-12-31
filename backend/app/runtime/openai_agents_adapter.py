@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from typing import Any, cast
 
 from openai import AsyncOpenAI, DEFAULT_TIMEOUT, DEFAULT_CONNECTION_LIMITS
+from app.services.llm import gateway
 from app.services.llm.usage import model_client
 from agents import Agent as OpenAIAgent
 from agents import FunctionTool, ModelSettings, RunConfig, Runner, ToolsToFinalOutputResult
@@ -54,6 +55,8 @@ OPENAI_AGENTS_RESUME_MAX_TURNS = 40
 def normalized_openai_agents_provider() -> str:
     """用于规范化 OpenAI Agents SDK 的模型供应商配置。"""
     provider = settings.OPENAI_AGENTS_PROVIDER.strip().lower()
+    if gateway.enabled():
+        return "gateway"
     if provider == OPENAI_AGENTS_PROVIDER_DEEPSEEK:
         return OPENAI_AGENTS_PROVIDER_DEEPSEEK
     return OPENAI_AGENTS_PROVIDER_OPENAI
@@ -66,9 +69,9 @@ def build_openai_agents_loop_config(
     provider = normalized_openai_agents_provider()
     return AgentLoopConfig(
         model=Model(
-            api="chat_completions" if provider == OPENAI_AGENTS_PROVIDER_DEEPSEEK else "responses",
+            api="chat_completions" if provider != OPENAI_AGENTS_PROVIDER_OPENAI else "responses",
             provider=model_provider_name(provider),
-            id=settings.OPENAI_AGENTS_MODEL,
+            id=openai_agents_chat_model_name(),
         ),
         api_key=provider_api_key(provider),
         temperature=agent.prompt_spec.model_defaults.get("temperature", 0.3),
@@ -79,20 +82,22 @@ def build_openai_agents_loop_config(
 
 def openai_agents_chat_model_name() -> str:
     """用于返回当前 OpenAI Agents SDK 聊天模型名称。"""
-    return settings.OPENAI_AGENTS_MODEL
+    return gateway.model_id() if gateway.enabled() else settings.OPENAI_AGENTS_MODEL
 
 
-def provider_api_key(provider: str) -> str:
-    """用于按 provider 读取对应 API key。"""
+def provider_api_key(provider: str) -> str | None:
+    """Gateway 密钥只在创建 SDK 客户端时读取，避免进入可序列化的循环配置。"""
+    if provider == "gateway":
+        return None
     if provider == OPENAI_AGENTS_PROVIDER_DEEPSEEK:
         return settings.DEEPSEEK_API_KEY
     return settings.OPENAI_API_KEY
 
 
 def model_provider_name(provider: str) -> str:
-    """用于保持 OpenAI 默认 provider 标识并暴露 DeepSeek 分支。"""
-    if provider == OPENAI_AGENTS_PROVIDER_DEEPSEEK:
-        return OPENAI_AGENTS_PROVIDER_DEEPSEEK
+    """保留 OpenAI 默认标识，其他供应商沿用配置名称。"""
+    if provider in {"gateway", OPENAI_AGENTS_PROVIDER_DEEPSEEK}:
+        return provider
     return OPENAI_AGENTS_MODEL_PROVIDER_OPENAI
 
 
@@ -238,6 +243,18 @@ class OpenAIAgentsStreamAdapter:
         """用于按 provider 创建基础 SDK RunConfig。"""
         if self.sdk_model is not None:
             return RunConfig(tracing_disabled=True)
+        if model.provider == "gateway":
+            model_name = gateway.model_id()
+            self.client = AsyncOpenAI(
+                api_key=gateway.api_key(), base_url=gateway.BASE_URL, max_retries=0,
+                http_client=model_client("gateway", model_name, timeout=DEFAULT_TIMEOUT,
+                                         limits=DEFAULT_CONNECTION_LIMITS),
+            )
+            return RunConfig(
+                model=model_name,
+                model_provider=OpenAIProvider(openai_client=self.client, use_responses=False),
+                tracing_disabled=True,
+            )
         deepseek = model.provider == OPENAI_AGENTS_PROVIDER_DEEPSEEK
         if not deepseek and not options.api_key:
             return RunConfig(model=model.id)

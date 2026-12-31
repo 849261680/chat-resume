@@ -49,6 +49,8 @@ def build_agent() -> ResumeAgent:
 def required_agent_api_key_name() -> str:
     """用于返回当前 Agents SDK provider 需要的 API key 环境变量名。"""
     provider = settings.OPENAI_AGENTS_PROVIDER.strip().lower()
+    if provider == "gateway":
+        return "AI_GATEWAY_API_KEY"
     if provider == "deepseek":
         return "DEEPSEEK_API_KEY"
     return "OPENAI_API_KEY"

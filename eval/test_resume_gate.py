@@ -52,6 +52,12 @@ def test_wire(tmp_path, monkeypatch):
     assert result["list_usd"] == 0.017 and result["actual_usd"] is None
     assert all(b["providerOptions"] == {"gateway": {"only": ["token-pass"]}} for b in bodies)
     assert all(b["model"] == gate.MODEL for b in bodies)
+    function = bodies[0]["tools"][0]["function"]
+    assert function["strict"] is True
+    assert function["parameters"]["additionalProperties"] is False
+    assert bodies[0]["parallel_tool_calls"] is False
+    assert len(result["cases"][0]["rendered_prompt_sha256"]) == 64
+    assert len(result["cases"][0]["tool_sha256"]) == 64
     assert bodies[1]["messages"][-2]["tool_calls"][0]["id"] == bodies[1]["messages"][-1]["tool_call_id"]
     assert gate.CASES[0]["jd"] in bodies[0]["messages"][0]["content"]
 

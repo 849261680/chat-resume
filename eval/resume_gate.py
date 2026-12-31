@@ -73,13 +73,17 @@ def decode(choice):
 class Probe:
     """Bridge bounded responses into the existing local eval stream."""
 
-    def __init__(self, case, gateway, evidence):
+    def __init__(self, case, gateway, row):
         """Keep each case independent."""
-        self.case, self.gateway, self.evidence = case, gateway, evidence
+        self.case, self.gateway, self.row = case, gateway, row
+        self.evidence = row["evidence"]
 
     async def __call__(self, model, context, options):
         """Require a new completion for each turn, including after confirmation."""
-        body = payload(context)
+        body = payload(model, context, options)
+        self.row["rendered_prompt_sha256"] = hashlib.sha256(context.system_prompt.encode()).hexdigest()
+        schema = json.dumps(body["tools"], sort_keys=True).encode()
+        self.row["tool_sha256"] = hashlib.sha256(schema).hexdigest()
         turn = len(self.evidence)
         if turn >= 2 or (turn and self.case["approve"] is None):
             raise ValueError("unexpected extra turn")
@@ -153,7 +157,7 @@ async def run_case(case, gateway, row):
     resume = fixture(case)
     before = deepcopy(resume)
     agent = harness.build_agent()
-    agent.runtime = ResumeAgentRuntime(stream_fn=Probe(case, gateway, row["evidence"]))
+    agent.runtime = ResumeAgentRuntime(stream_fn=Probe(case, gateway, row))
     queue = asyncio.Queue()
     events = []
     async for event in agent.optimize_stream(user_message=case["request"], resume_content=resume,
@@ -222,7 +226,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     started = time.monotonic()
     prompt = ROOT / "backend/app/prompts/resume_agent"
-    digest = hashlib.sha256((prompt / "agent.yaml").read_bytes() + (prompt / "system.md").read_bytes())
+    template = harness.build_agent().prompt_spec.system_prompt_path
+    digest = hashlib.sha256((prompt / "agent.yaml").read_bytes() + template.read_bytes())
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     report: dict[str, Any] = dict(mode="live" if args.live else "mock", model=MODEL,
         commit=commit, prompt_sha256=digest.hexdigest(), passed=False, threshold="3/3; all checks",

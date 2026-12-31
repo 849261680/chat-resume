@@ -6,36 +6,30 @@ import os
 import time
 
 import httpx
+from agents.models.chatcmpl_converter import Converter
+from app.runtime.openai_agents_adapter import OpenAIAgentsStreamAdapter
+from app.services.llm.gateway import BASE_URL
 
 MODEL = "deepseek/deepseek-v4.1-flash-1214"
-URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
+URL = BASE_URL + "/chat/completions"
 LIMIT = 45000
 OUTPUT = 1200
 
 
-def payload(context):
-    """Expose only the production edit schema relevant to these bounded cases."""
-    tool = next(t for t in context.tools if t.name == "update_bullet")
-    messages = [{"role": "system", "content": context.system_prompt}]
-    for message in context.messages:
-        text = "".join(getattr(block, "text", "") for block in message.content)
-        item = {"role": message.role, "content": text}
-        if message.role == "assistant":
-            item["tool_calls"] = [as_call(b) for b in message.content if b.type == "toolCall"]
-        if message.role == "toolResult":
-            item.update(role="tool", tool_call_id=message.tool_call_id)
-        messages.append(item)
-    function = dict(name=tool.name, description=tool.description,
-                    parameters=tool.parameters.model_dump())
-    return dict(model=MODEL, messages=messages, max_tokens=OUTPUT, temperature=0.4,
-                tools=[dict(type="function", function=function)],
+def payload(model, context, options):
+    """Use production SDK conversions, narrowing only the exposed tool set."""
+    if URL != "https://ai-gateway.vercel.sh/v1/chat/completions":
+        raise ValueError("unexpected Gateway origin")
+    adapter = OpenAIAgentsStreamAdapter()
+    agent = adapter.build_sdk_agent(model, context, options)
+    messages = Converter.items_to_messages(
+        adapter.input_items(context.messages), model=MODEL, base_url=BASE_URL + "/")
+    tool = next(t for t in agent.tools if t.name == "update_bullet")
+    return dict(model=MODEL, max_tokens=OUTPUT, temperature=agent.model_settings.temperature,
+                messages=[dict(role="system", content=agent.instructions), *messages],
+                parallel_tool_calls=agent.model_settings.parallel_tool_calls,
+                tools=[Converter.tool_to_openai(tool)],
                 providerOptions={"gateway": {"only": ["token-pass"]}})
-
-
-def as_call(block):
-    """Preserve call IDs when returning the actual execution result."""
-    return dict(id=block.id, type="function", function=dict(
-        name=block.name, arguments=json.dumps(block.arguments, ensure_ascii=False)))
 
 
 class Gateway:
@@ -76,7 +70,8 @@ class Gateway:
         """Use one fixed HTTPS origin, no redirects, ambient proxies or retries."""
         headers = {"Authorization": "Bearer " + os.environ["RESUME_EVAL_TOKEN_PASS_KEY"],
                    "Content-Type": "application/json"}
-        async with httpx.AsyncClient(trust_env=False, timeout=60) as client:
+        cloud_proxy = os.getenv("RESUME_EVAL_CLOUD_PROXY") == "1"
+        async with httpx.AsyncClient(trust_env=cloud_proxy, timeout=60, follow_redirects=False) as client:
             response = await client.post(URL, content=wire, headers=headers)
             response.raise_for_status()
             return response.json()

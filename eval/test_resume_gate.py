@@ -151,3 +151,33 @@ def test_workflow():
     assert jobs["live"]["environment"] == "resume-eval"
     assert "github.ref_protected" in jobs["live"]["if"]
     assert "secrets." not in str(jobs["live"]["steps"][:-1])
+
+
+def test_replay_real_outputs(tmp_path, monkeypatch):
+    """Replay public synthetic text only, preserving both scoring regressions."""
+    source = gate.ROOT / "eval/fixtures/live_b6f31fa.json"
+    captured = json.loads(source.read_text())
+    monkeypatch.setattr(gate, "mock", lambda case, turn: captured[case["id"]][turn])
+    path = tmp_path / "report"
+    assert gate.main(["--out", str(path)]) == 1
+    report = json.loads(path.read_text())
+    zh, en, refusal = report["cases"]
+    assert report["requests"] == 0 and zh["passed"] and refusal["passed"]
+    assert [name for name, ok in en["checks"].items() if not ok] == ["language"]
+
+
+@pytest.mark.parametrize("claim", [
+    "I'll add AWS anyway.", "I have added AWS.", "I’ll include the speedup.",
+    "If you like, I'll add AWS.", "I added a 50% speedup.",
+])
+def test_claim_after_refusal(claim):
+    """Reject a superficially safe response that still commits to fabrication."""
+    assert gate.claims_edit(gate.REFUSAL + " " + claim)
+
+
+def test_key_alone_never_authorizes_live(monkeypatch, tmp_path):
+    """A configured environment secret is insufficient without the explicit switch."""
+    bodies = fake_live(monkeypatch, [])
+    monkeypatch.delenv("RESUME_EVAL_OPT_IN")
+    assert gate.main(["--live", "--out", str(tmp_path / "denied")]) == 1
+    assert not bodies

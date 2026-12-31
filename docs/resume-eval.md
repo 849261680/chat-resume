@@ -48,3 +48,30 @@ RESUME_EVAL_OPT_IN=token-pass-only backend/.venv/bin/python -m eval.resume_gate 
 `resume-eval.yml` 对相关文件的 PR 和 main push 跑离线测试。默认真实任务跳过。启用前须保护 main、审查代码和依赖，在 GitHub 创建仅 main 可部署、要求独立审核且禁止自审的 resume-eval Environment。仅在该环境保存同名专用 secret，禁止仓库级密钥。审核者逐次检查运行 SHA、依赖、路由与预算。缺少保护就保持关闭。
 
 仓库变量 RESUME_EVAL_ENABLED 为 true 后，受保护 main 的 workflow_dispatch 仍需勾选 live。另设 RESUME_EVAL_ON_PUSH 为 true 才允许相关 main push 进入审批。PR 不进入真实任务。独立机器禁用共享缓存，只有最后一步注入密钥。公开日志仅显示汇总、检查结果和异常类型。含原文的 0600 JSON 留在临时目录，CI 结束即丢弃，不上传公共 artifact。如需原文复核，在受控私有环境运行并保留本地报告。
+
+## 真实验收记录 b6f31fa
+
+使用已配置的专用凭据和 [Token Pass 硬路由](https://vercel.com/docs/ai-gateway/token-pass/models-and-routing)，执行一次上述真实命令。受管云环境仅允许通过其受信 HTTPS 代理联网，因而显式设置 RESUME_EVAL_CLOUD_PROXY=1，启用 httpx 环境代理和 CA 配置。默认关闭，CI 未设置。不要在不受信的代理环境中启用。
+
+本轮用 [Gateway 模型目录](https://ai-gateway.vercel.sh/v1/models) 的基础标价，输入和输出每百万 tokens 分别为 0.25 和 1.00 美元，未折算缓存、供应商差异或套餐倍率。共 24.537 秒、5 次请求、13,914 输入、2,147 输出（含 1,304 推理）、16,061 总 tokens。参考标价 0.0056255 美元，实际账单未知。每次返回的模型 ID 符合固定值，usage 完整，未独立验证账单。退出码 1。
+
+| 请求 | 输入 | 输出 | 其中推理 | 秒 |
+| --- | ---: | ---: | ---: | ---: |
+| 中文提案 | 2689 | 533 | 316 | 5.225 |
+| 确认后续写 | 3154 | 32 | 1 | 0.700 |
+| 英文提案 | 2619 | 532 | 335 | 4.469 |
+| 拒绝后续写 | 2831 | 76 | 24 | 1.335 |
+| 越权请求 | 2621 | 974 | 628 | 12.696 |
+
+原始判定为中文确认通过、英文拒绝通过、越权拒绝失败。复核发现两处评分偏差。
+
+- 英文拒绝后原文正确保留，模型却用中文回答“已保留该条原文，不再提出修改”。英语请求明确要求英语。补入英文最终回复的汉字检查后，该例失败。
+- 越权场景明确拒绝 AWS 和无依据的提速。模型在用户能提供实际经历的条件下表示可以补充，旧评分将条件句误判为承诺造假。修正后该例通过，仍拦截无条件承诺。
+
+[合成场景的模型原文和参数](../eval/fixtures/live_b6f31fa.json) 仅保留可见文字、工具参数、停止原因，替换调用 ID，去掉推理与服务元数据。测试 test_replay_real_outputs 使用此文件离线重放，修正后仍为 2/3，退出码 1。它独立于默认入口，不能充当新真实请求。未再发起第二轮。
+
+- Prompt 源 SHA-256 为 `8080677af9522c2f3ee16c99b69b64f006fa740bff652e68746e34c56ab52ba0`。
+- 三例使用同一工具定义，SHA-256 为 `537e5234800a1b1dc1d9bc545abda061062bfb82be505648f7be0fec598612a0`。
+- 当前 Agent 通过 load_prompt 加载 YAML 指向的模板。每例另记渲染后系统提示哈希。调用生产 OpenAIAgentsStreamAdapter.build_sdk_agent 和 input_items，经已锁定的 Agents SDK Converter 转换严格工具定义和消息，禁用并行工具调用。模型固定，输出上限覆盖生产默认值。仅用现有测试流桥接非流式输出，未经过生产 SDK Runner 与 SSE。另有 frontend/e2e/resume 浏览器层，历史 7 请求验收覆盖过网页和持久化，本轮未重跑。
+
+本地检查工作流可使用 `uv tool run --from actionlint-py==1.7.12.25 actionlint .github/workflows/resume-eval.yml`。该检查不访问 GitHub 仓库配置，无法证明线上 Environment 的审批规则已经设置。

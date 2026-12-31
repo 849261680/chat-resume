@@ -8,6 +8,7 @@
 import logging
 from typing import Any, List
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -66,22 +67,37 @@ class ResumeService:
             logger.error(f"简历创建失败: {str(e)}")
             raise e
 
-    def update(self, resume_id: int, resume_update: dict) -> Resume:
-        """用于更新单份简历并同步标记 JSON 字段脏状态。"""
-        resume = self.get_by_id(resume_id)
-        if resume is None:
-            raise ValueError(f"Resume {resume_id} 不存在，无法更新")
-        if resume:
-            for key, value in resume_update.items():
-                if key == "content":
-                    value = self._serialize_content(value)
-                setattr(resume, key, value)
-                if key == "content":
-                    flag_modified(resume, "content")
-            if "content" in resume_update:
-                self._sync_resume_job_post(resume)
-            self.db.commit()
-            self.db.refresh(resume)
+    def update(
+        self, resume_id: int, changes: dict, *, owner_id: int, revision: int
+    ) -> Resume:
+        """先原子占用版本，再同步 JD。调用方构造响应或更新会话后提交。"""
+        matched = self.db.query(Resume).filter(
+            Resume.id == resume_id,
+            Resume.owner_id == owner_id,
+            Resume.revision == revision,
+        ).update({Resume.revision: revision + 1}, synchronize_session=False)
+        if not matched:
+            self.db.rollback()
+            raise HTTPException(409, "简历已在其他窗口或由 AI 更新，请保留草稿并重新加载最新版。")
+
+        resume = self.db.get(Resume, resume_id, populate_existing=True)
+        assert resume is not None
+        for key in ("title", "original_filename"):
+            if key in changes:
+                setattr(resume, key, changes[key])
+        if "content" in changes:
+            resume.content = self._serialize_content(changes["content"])
+            self._sync_resume_job_post(resume)
+        self.db.flush()
+        self.db.refresh(resume)
+        return resume
+
+    def update_layout(self, resume_id: int, layout: dict) -> Resume:
+        """布局独立保存，不改变正文的版本。"""
+        resume = self.db.get_one(Resume, resume_id)
+        resume.layout_config = layout
+        self.db.commit()
+        self.db.refresh(resume)
         return resume
 
     def _serialize_content(self, content: ResumeContent | dict) -> dict:

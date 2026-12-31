@@ -183,3 +183,61 @@ async function reviewEdit(page: Page, reopen: boolean) {
 
 test('English edit is reviewed and saved in one tab', async ({ page }) => reviewEdit(page, false))
 test('English edit can be accepted from a restored tab', async ({ page }) => reviewEdit(page, true))
+
+test('双窗口冲突后保留草稿，加载最新版并重新保存', async ({ page, context }) => {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.getByText('先跳过').click()
+  const second = await context.newPage()
+  await second.goto('/zh/resume/' + id + '/edit')
+  for (const tab of [page, second]) {
+    await tab.getByRole('button', { name: '个人', exact: true }).click()
+    await expect(tab.getByPlaceholder('请输入您的姓名')).toHaveValue(sample.personal_info.name)
+  }
+
+  // 从真实编辑入口触发防抖保存，按响应核对数据库。
+  const edit = async (tab: Page, name: string, status: number) => {
+    const response = tab.waitForResponse(r => r.request().method() === 'PUT'
+      && r.url().endsWith('/resumes/' + id))
+    await tab.getByPlaceholder('请输入您的姓名').fill(name)
+    expect((await response).status()).toBe(status)
+  }
+  await edit(page, 'First writer', 200)
+  await edit(second, 'Local draft', 409)
+  checkRecord(id, 'First writer')
+  const input = second.getByPlaceholder('请输入您的姓名')
+  await expect(input).toHaveValue('Local draft')
+  await input.fill('Edited after conflict')
+  await second.getByRole('button', { name: '保留草稿并加载最新版' }).click()
+  await expect(input).toHaveValue('First writer')
+  await expect(second.getByRole('textbox', { name: /本页草稿备份/ })).toHaveValue(/Edited after conflict/)
+  await edit(second, 'Merged name', 200)
+  checkRecord(id, 'Merged name')
+  await second.reload()
+  await checkPreview(second, 'Merged name')
+})
+
+test('保存请求在途时继续输入会基于成功返回的版本接续保存', async ({ page }) => {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.getByText('先跳过').click()
+  await page.getByRole('button', { name: '个人', exact: true }).click()
+  const input = page.getByPlaceholder('请输入您的姓名')
+  const path = '**/api/resumes/' + id
+  const revisions: number[] = []
+  // 首次 PUT 已提交但暂缓把响应送回编辑器，确保新输入与响应重叠。
+  await page.route(path, async route => {
+    if (route.request().method() !== 'PUT') return route.fallback()
+    revisions.push(route.request().postDataJSON().revision)
+    const response = await route.fetch()
+    if (revisions.length === 1) await input.fill('Latest draft')
+    await route.fulfill({ response })
+  })
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT'
+    && r.url().endsWith('/resumes/' + id) && revisions.length === 2)
+  await input.fill('Draft in flight')
+  expect((await saved).status()).toBe(200)
+  expect(revisions).toEqual([1, 2])
+  await expect(input).toHaveValue('Latest draft')
+  checkRecord(id, 'Latest draft')
+})

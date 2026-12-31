@@ -5,6 +5,7 @@ import { apiFetch, fetchWithTimeout, handleApiResponse } from './httpClient'
 
 // 简历内容接口定义
 export interface Resume {
+  revision: number
   id: number
   title: string
   content: ResumeContent
@@ -35,7 +36,11 @@ interface CreateResumeData {
   original_filename?: string
 }
 
+// 编辑器据此暂停自动保存，避免重复提交过期内容。
+export class ResumeConflictError extends Error {}
+
 interface UpdateResumeData {
+  revision: number
   title?: string
   content?: ResumeContent
 }
@@ -364,6 +369,7 @@ class ResumeAPI {
       body: JSON.stringify(data),
     })
 
+    if (response.status === 409) throw new ResumeConflictError()
     return handleApiResponse<Resume>(response)
   }
 

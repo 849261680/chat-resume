@@ -16,9 +16,11 @@ from app.state.models import AgentEvent, AgentSession
 class AgentSessionStore:
     """用于封装 session 与 event 的数据库访问细节。"""
 
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, *, commit: bool = True):
         """用于注入当前请求使用的数据库会话。"""
         self.db = db
+        # 恢复确认时由调用方将事件与正文同时提交。
+        self._save = db.commit if commit else db.flush
 
     def create_session(
         self,
@@ -43,7 +45,7 @@ class AgentSessionStore:
             metadata_json=merged_metadata,
         )
         self.db.add(session)
-        self.db.commit()
+        self._save()
         self.db.refresh(session)
         return session
 
@@ -73,7 +75,7 @@ class AgentSessionStore:
             session.failed_reason = failed_reason
         if status in {"completed", "failed", "cancelled"}:
             session.completed_at = datetime.now(timezone.utc)
-        self.db.commit()
+        self._save()
         self.db.refresh(session)
         return session
 
@@ -99,7 +101,7 @@ class AgentSessionStore:
             payload=enriched_payload,
         )
         self.db.add(event)
-        self.db.commit()
+        self._save()
         self.db.refresh(event)
         return event
 

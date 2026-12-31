@@ -37,6 +37,7 @@ class ResumeAgentHarness:
         resume_id: int,
         user_message: str,
         visible_modules: list[str],
+        revision: int = 1,
     ) -> None:
         """用于创建一次新的简历优化 session 并记录首条用户消息。"""
         logger.debug(
@@ -52,6 +53,7 @@ class ResumeAgentHarness:
             metadata={
                 "visible_modules": visible_modules,
                 "agent_type": "resume",
+                "resume_revision": revision,
             },
         )
         self.session_store.update_status(session_id, "running")

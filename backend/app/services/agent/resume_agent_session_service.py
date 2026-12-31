@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.models.resume import Resume
 from app.runtime.permissions import ConfirmationSessionManager, confirmation_manager
 from app.runtime.tool_confirmation import normalize_confirmation_feedback
 from app.state.models import AgentEvent
@@ -84,6 +85,13 @@ class ResumeAgentSessionService:
                 duplicate=True,
                 message="该工具确认已处理",
             )
+
+        if confirmed and session.resume_id is not None:
+            revision = self.session_store.db.query(Resume.revision).filter(
+                Resume.id == session.resume_id, Resume.owner_id == user_id,
+            ).scalar()
+            if revision != (session.metadata_json or {}).get("resume_revision", 1):
+                raise ResumeAgentConfirmationConflict("简历已更新，请根据最新版重新生成建议。")
 
         queue = self.confirmation_sessions.get(session_id)
         if queue is None:

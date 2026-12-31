@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, Protocol, cast
 
 from app.tools.resume.sections import allowed_sections_from_visible_modules
@@ -10,8 +11,12 @@ from app.tools.resume.sections import allowed_sections_from_visible_modules
 class ResumePersistenceStore(Protocol):
     """用于声明持久化模块需要的简历写入能力。"""
 
-    def update(self, resume_id: int, payload: dict[str, Any], /) -> Any:
+    def update(self, resume_id: int, payload: dict[str, Any], /, *, owner_id: int, revision: int) -> Any:
         """用于更新指定简历的持久化字段。"""
+        ...
+
+    def update_layout(self, resume_id: int, layout: dict) -> Any:
+        """写入独立排版设置。"""
         ...
 
 
@@ -24,10 +29,8 @@ class ResumeAgentPersistence:
 
     def load_resume_content(self, resume: Any) -> dict[str, Any]:
         """用于读取完整简历内容供 Agent 推理和工具使用。"""
-        return cast(
-            dict[str, Any],
-            resume.content if isinstance(resume.content, dict) else {},
-        )
+        content = resume.content if isinstance(resume.content, dict) else {}
+        return deepcopy(cast(dict[str, Any], content))
 
     def allowed_sections(
         self,
@@ -45,14 +48,17 @@ class ResumeAgentPersistence:
         resume_id: int,
         latest_resume_content: dict[str, Any] | None,
         original_resume: dict[str, Any],
-    ) -> None:
+        owner_id: int,
+        revision: int,
+    ) -> int:
         """用于只在内容确实变化时落库存储结构化简历。"""
         if latest_resume_content is None:
-            return
+            return revision
         content = self.strip_visibility_meta(latest_resume_content)
         if content == self.strip_visibility_meta(original_resume):
-            return
-        self.store.update(resume_id, {"content": content})
+            return revision
+        self.store.update(resume_id, {"content": content}, owner_id=owner_id, revision=revision)
+        return revision + 1
 
     def sync_visibility_if_changed(
         self,
@@ -70,7 +76,7 @@ class ResumeAgentPersistence:
             return
         existing = resume.layout_config if isinstance(resume.layout_config, dict) else {}
         merged = {**existing, "visibleModules": list(new_visible)}
-        self.store.update(resume_id, {"layout_config": merged})
+        self.store.update_layout(resume_id, merged)
 
     def strip_visibility_meta(self, content: dict[str, Any]) -> dict[str, Any]:
         """用于剥离仅作传输用途的 _visible_modules。"""

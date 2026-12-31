@@ -46,6 +46,8 @@ class JobPost(Base):
 class Resume(Base):
     __tablename__ = "resumes"
 
+    # 新建简历从 1 开始。迁移的存量记录从 2 开始，阻止无版本的历史草稿覆盖。
+    revision: Mapped[int] = mapped_column(default=1, server_default="2", nullable=False)
     analyzed_digest: Mapped[str | None] = mapped_column(String(64))
     applied_digest: Mapped[str | None] = mapped_column(String(64))
 

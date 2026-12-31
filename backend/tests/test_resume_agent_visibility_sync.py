@@ -15,9 +15,13 @@ class _FakeResumeService:
         """用于初始化调用记录。"""
         self.updates: list[tuple[int, dict[str, Any]]] = []
 
-    def update(self, resume_id: int, payload: dict[str, Any]) -> None:
+    def update(self, resume_id: int, payload: dict[str, Any], *, owner_id: int, revision: int) -> None:
         """用于记录一次更新调用。"""
         self.updates.append((resume_id, payload))
+
+    def update_layout(self, resume_id: int, layout: dict) -> None:
+        """记录排版写入。"""
+        self.updates.append((resume_id, {"layout_config": layout}))
 
 
 class _FakeResume:
@@ -38,7 +42,7 @@ def test_persist_strips_visibility_meta_and_skips_when_content_unchanged() -> No
     persistence.persist_resume_if_changed(
         resume_id=1,
         latest_resume_content=latest,
-        original_resume=original,
+        original_resume=original, owner_id=2, revision=1,
     )
 
     assert service.updates == []
@@ -54,7 +58,7 @@ def test_persist_writes_clean_content_when_changed() -> None:
     persistence.persist_resume_if_changed(
         resume_id=7,
         latest_resume_content=latest,
-        original_resume=original,
+        original_resume=original, owner_id=2, revision=1,
     )
 
     assert len(service.updates) == 1
@@ -123,11 +127,12 @@ async def test_approved_content_is_saved_before_the_next_decision(monkeypatch):
     from unittest.mock import Mock
     from app.services.agent import resume_agent_run as run
 
-    resume = SimpleNamespace(content={"summary": {"text": "original"}}, owner_id=2, layout_config={})
+    resume = SimpleNamespace(content={"summary": {"text": "original"}}, owner_id=2, layout_config={}, revision=1)
     service = Mock()
     service.get_by_id.return_value = resume
     monkeypatch.setattr(run, "ResumeService", lambda db: service)
     agent = run.ResumeAgentRunOrchestrator(Mock(), agent_factory=Mock())
+    monkeypatch.setattr(agent, "_commit_revision", Mock())
     monkeypatch.setattr(agent, "_create_session", Mock())
     monkeypatch.setattr(agent, "_record_stream_event", lambda *args, event, **kw: event)
     saved = {"summary": {"text": "accepted"}}
@@ -146,7 +151,7 @@ async def test_approved_content_is_saved_before_the_next_decision(monkeypatch):
     await anext(stream)
     service.update.assert_not_called()
     assert (await anext(stream))["tool_confirmed"]
-    service.update.assert_called_once_with(1, {"content": saved})
+    service.update.assert_called_once_with(1, {"content": saved}, owner_id=2, revision=1)
     assert (await anext(stream))["tool_pending"]
     async for _ in stream:
         pass

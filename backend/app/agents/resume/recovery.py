@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.agents.resume.agent import ResumeAgent
+from app.agents.resume.language import notice
 from app.state.store import AgentSessionStore
 
 
@@ -23,10 +24,11 @@ def recover_resume_session(
             "message": f"Session {session_id} 不存在",
             "resume_content": resume_content,
         }
+    locale = (session.metadata_json or {}).get("conversation_locale", "zh")
     if session.status != "paused":
         return {
             "success": False,
-            "message": f"Session {session_id} 当前状态为 {session.status}，不能恢复",
+            "message": notice("paused", locale),
             "resume_content": resume_content,
         }
 
@@ -45,7 +47,7 @@ def recover_resume_session(
     ):
         return {
             "success": False,
-            "message": "缺少可恢复的工具确认事件",
+            "message": notice("missing_decision", locale),
             "resume_content": resume_content,
         }
 
@@ -53,7 +55,7 @@ def recover_resume_session(
     if confirmation_event.payload.get("call_id") != call_id:
         return {
             "success": False,
-            "message": "最新确认事件与待执行工具不匹配",
+            "message": notice("mismatch", locale),
             "resume_content": resume_content,
         }
 
@@ -72,7 +74,7 @@ def recover_resume_session(
         return {
             "success": True,
             "applied": False,
-            "message": "已恢复 session：用户拒绝了该工具调用，未修改简历",
+            "message": notice("cancelled", locale),
             "resume_content": resume_content,
         }
 
@@ -80,7 +82,7 @@ def recover_resume_session(
     if not isinstance(tool_call, dict):
         return {
             "success": False,
-            "message": "待恢复事件缺少原始 tool_call，无法继续执行",
+            "message": notice("no_tool", locale),
             "resume_content": resume_content,
         }
 
@@ -91,6 +93,7 @@ def recover_resume_session(
         {
             "resume_content": resume_content,
             "allowed_sections": allowed_sections,
+            "locale": locale,
         },
     )
     result_payload = tool_result.get("result")
@@ -113,7 +116,7 @@ def recover_resume_session(
         )
         return {
             "success": False,
-            "message": tool_result.get("display_message") or "恢复执行失败",
+            "message": notice("failed", locale),
             "resume_content": resume_content,
             "tool_result": tool_result,
         }
@@ -149,7 +152,7 @@ def recover_resume_session(
     return {
         "success": True,
         "applied": True,
-        "message": "已恢复 session 并完成工具执行",
+        "message": notice("applied", locale),
         "resume_content": resume_content,
         "tool_result": tool_result,
     }

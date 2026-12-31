@@ -2919,7 +2919,7 @@ async def test_stream_error_closes_visible_early_tool_call_event():
     failed_event = events[2]
     assert failed_event["call_id"] == "call_interrupted"
     assert failed_event["tool_id"] == "update_bullet"
-    assert failed_event["display_message"] == "peer closed connection"
+    assert failed_event["display_message"] == "模型工具调用中断，请重试。"
 
 
 def test_english_tool_copy_checks_generated_fields_only():

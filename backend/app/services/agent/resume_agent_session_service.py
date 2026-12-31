@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.agents.resume.language import notice
 from app.models.resume import Resume
 from app.runtime.permissions import ConfirmationSessionManager, confirmation_manager
 from app.runtime.tool_confirmation import normalize_confirmation_feedback
@@ -67,6 +68,7 @@ class ResumeAgentSessionService:
         session = self.session_store.get_session(session_id)
         if not session or session.user_id != user_id:
             raise ResumeAgentSessionNotFound(f"Session {session_id} 不存在")
+        locale = (session.metadata_json or {}).get("conversation_locale", "zh")
         clean_feedback = normalize_confirmation_feedback(feedback)
 
         latest_pending = self.session_store.get_latest_event(
@@ -76,14 +78,14 @@ class ResumeAgentSessionService:
         pending_call_id = self._pending_call_id(latest_pending)
         if pending_call_id != call_id:
             raise ResumeAgentConfirmationConflict(
-                "当前 session 没有匹配的待确认工具调用"
+                notice("pending", locale)
             )
 
         if session.status != "waiting_confirmation":
             return ConfirmToolResult(
                 ok=True,
                 duplicate=True,
-                message="该工具确认已处理",
+                message=notice("duplicate", locale),
             )
 
         if confirmed and session.resume_id is not None:
@@ -91,7 +93,7 @@ class ResumeAgentSessionService:
                 Resume.id == session.resume_id, Resume.owner_id == user_id,
             ).scalar()
             if revision != (session.metadata_json or {}).get("resume_revision", 1):
-                raise ResumeAgentConfirmationConflict("简历已更新，请根据最新版重新生成建议。")
+                raise ResumeAgentConfirmationConflict(notice("conflict", locale))
 
         queue = self.confirmation_sessions.get(session_id)
         if queue is None:
@@ -112,10 +114,7 @@ class ResumeAgentSessionService:
             return ConfirmToolResult(
                 ok=False,
                 resumable=True,
-                message=(
-                    "确认结果已记录，但当前流式连接已结束，"
-                    "需要恢复 session 后继续执行"
-                ),
+                message=notice("resume", locale),
             )
 
         self.session_store.update_status(

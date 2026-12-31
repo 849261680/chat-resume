@@ -2,6 +2,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { API_BASE_URL } from '@/lib/httpClient'
 import { useLocale, useTranslations } from 'next-intl'
+import { conversationMessages } from './conversationMessages'
 import { commitCompletedStreamMessage } from './streamingCompletion'
 import { ResumeStreamingClient, ResumeStreamingHttpError, StreamInterruptedError } from './resumeStreamingClient'
 import { createStreamingUiSession, type StreamingUiSession } from './streamingUiSession'
@@ -26,7 +27,7 @@ export interface ChatMessage {
 
 interface StreamingChatOptions {
   onMessage?: (message: ChatMessage) => void
-  onEditSaved?: (saved: boolean) => void
+  onEditSaved?: (saved: boolean, language?: string) => void
   onError?: (error: string) => void
   apiBaseUrl?: string
   onQrImages?: (images: string[]) => void
@@ -124,6 +125,9 @@ function waitForNextPaint(): Promise<void> {
 export function useStreamingChat(resumeId: number, options: StreamingChatOptions = {}) {
   const t = useTranslations('resume.editor')
   const locale = useLocale()
+  const conversation = useRef(locale)
+  // Read the language at failure time, after the session_started event.
+  const messages = () => conversationMessages(conversation.current)
   const [isStreaming, setIsStreaming] = useState(false)
   const [currentStreamingMessage, setCurrentStreamingMessage] = useState('')
   const [streamEvents, setStreamEvents] = useState<StreamEvent[]>([])
@@ -177,7 +181,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
 
     // 续写失败时保留已提交修改，不将错误伪装成一条成功的助手消息。
     const fail = (reason: string) => {
-      onError?.(formatStreamError(saved ? t('savedReplyInterrupted') : reason, clientRequestId))
+      onError?.(formatStreamError(saved ? messages().savedReplyInterrupted : reason, clientRequestId))
     }
 
     try {
@@ -205,6 +209,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
           })) {
             if (controller.signal.aborted) return
             const data = reduced.data
+            if (data.conversation_locale === 'en' || data.conversation_locale === 'zh') {
+              conversation.current = data.conversation_locale
+            }
             const protocolState = reduced.state
             const previousEvents = reduced.previousEvents
             const protocolEvent = reduced.protocolEvent
@@ -249,7 +256,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
 
             if (data.tool_confirmed && viewPatch.resumeContent) {
               saved = true
-              onEditSaved?.(true)
+              onEditSaved?.(true, conversation.current)
             }
             if (viewPatch.doneMessage) {
               onEditSaved?.(false)
@@ -359,10 +366,9 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
         debugStreamLog('Streaming aborted', { clientRequestId })
       } else {
         console.error('Streaming error:', { error, clientRequestId })
-        const errorMessage = error instanceof ResumeStreamingHttpError && error.status === 401
-          ? t('authExpired')
-          : error instanceof Error ? error.message : 'Unknown streaming error'
-        fail(error instanceof StreamInterruptedError ? t('replyInterrupted') : errorMessage)
+        if (error instanceof ResumeStreamingHttpError && error.status === 402) fail(error.message)
+        else if (error instanceof ResumeStreamingHttpError && error.status === 401) fail(t('authExpired'))
+        else fail(error instanceof StreamInterruptedError ? messages().replyInterrupted : messages().chatSendError)
       }
     } finally {
       if (abortControllerRef.current === controller) {
@@ -383,7 +389,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       try {
         await createStreamingClient().stopSession(sid)
       } catch {
-        onError?.(t('stopFailed'))
+        onError?.(messages().stopFailed)
         return
       }
       if (sid !== uiSession.sessionId()) return
@@ -401,6 +407,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
   const restorePendingConfirmation = useCallback(async () => {
     const restored = await uiSession.restorePendingConfirmation(createStreamingClient(), resumeId)
     if (!restored) return
+    if (restored.language) conversation.current = restored.language
     setSessionId(restored.sessionId)
     setIsStreaming(true)
     setStreamEvents([restored.event])
@@ -421,7 +428,7 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       feedback,
     }).catch(error => {
       const conflict = error instanceof ResumeStreamingHttpError && error.status === 409
-      onError?.(t(conflict ? 'confirmationConflict' : 'confirmationFailed'))
+      onError?.(messages()[conflict ? 'confirmationConflict' : 'confirmationFailed'])
       return null
     })
     if (!result || !sid || sid !== uiSession.sessionId()) return

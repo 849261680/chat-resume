@@ -79,6 +79,7 @@ class ResumeStreamEvent(TypedDict, total=False):
     context: dict[str, Any] | None
     done: bool
     session_id: str
+    conversation_locale: str
     event_id: str
     error: str
 
@@ -133,10 +134,11 @@ def is_public_resume_tool_event(payload: dict[str, Any]) -> bool:
     )
 
 
-def session_started_event(session_id: str) -> ResumeStreamEvent:
+def session_started_event(session_id: str, locale: str = "zh") -> ResumeStreamEvent:
     """用于构造简历 Agent 流式会话开始事件。"""
     return {
         "event_type": "session_started",
+        "conversation_locale": locale,
         "session_id": session_id,
         "content": "",
         "done": False,

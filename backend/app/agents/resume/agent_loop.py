@@ -31,6 +31,7 @@ from app.agents.resume.observability import (
     bind_observability_state,
     reset_observability_state,
 )
+from app.agents.resume.language import notice
 from app.agents.resume.tool_execution import ResumeToolExecutionStage
 from app.agents.resume.tool_lifecycle import ResumeToolLifecycleRequest
 from app.agents.resume.turn_protocol import (
@@ -53,7 +54,7 @@ _UNEXECUTED_MUTATION_RETRY_PROMPT = (
 _UNEXECUTED_MUTATION_FALLBACK = (
     "我还没有通过简历工具完成修改，因此不能声称已完成改动。请明确要修改的具体条目。"
 )
-_MODEL_STREAM_ERROR_MESSAGE = "AI服务暂时不可用，请稍后重试。"
+
 _MUTATION_CLAIM_MARKERS = (
     "已新增",
     "已更新",
@@ -340,6 +341,7 @@ class ResumeAgentLoop:
             state["last_assistant_text"] = self.assistant_text(assistant_message)
             state["usage"] = self.usage_to_dict(getattr(assistant_message, "usage", None))
             await self.publish_failed_visible_tool_call_on_stream_error(
+                locale=state.get("locale", "zh"),
                 assistant_message=assistant_message,
                 tool_call=visible_early_tool_call,
                 event_queue=event_queue,
@@ -414,13 +416,14 @@ class ResumeAgentLoop:
             event_queue=event_queue,
             event_callback=event_callback,
             state=state,
-            text_deltas=[_MODEL_STREAM_ERROR_MESSAGE],
+            text_deltas=[notice("unavailable", state.get("locale", "zh"))],
         )
 
     @classmethod
     async def publish_failed_visible_tool_call_on_stream_error(
         cls,
         *,
+        locale: str = "zh",
         assistant_message: AssistantMessage,
         tool_call: ToolCall | None,
         event_queue: asyncio.Queue[Any] | None,
@@ -431,7 +434,7 @@ class ResumeAgentLoop:
             return
         if assistant_message.stop_reason not in ("error", "aborted"):
             return
-        message = assistant_message.error_message or "模型工具调用中断，请重试。"
+        message = notice("interrupted", locale)
         await cls.publish_event(
             event_queue=event_queue,
             event_callback=event_callback,
@@ -492,7 +495,8 @@ class ResumeAgentLoop:
                 event_queue=event_queue,
                 event_callback=event_callback,
                 state=state,
-                text_deltas=[_UNEXECUTED_MUTATION_FALLBACK],
+                text_deltas=["I haven't edited your resume. Please specify the item to change."
+                             if state.get("locale") == "en" else _UNEXECUTED_MUTATION_FALLBACK],
             )
             return False
 
@@ -503,7 +507,10 @@ class ResumeAgentLoop:
             agent_name=agent.prompt_spec.name,
             reason="no_tool_call_before_mutation_claim",
         )
-        messages.append(UserMessage(content=[TextContent(text=_UNEXECUTED_MUTATION_RETRY_PROMPT)]))
+        retry = _UNEXECUTED_MUTATION_RETRY_PROMPT
+        if state.get("locale") == "en":
+            retry = "No edit was made. Use a resume tool before claiming a change. Respond in English."
+        messages.append(UserMessage(content=[TextContent(text=retry)]))
         return True
 
     @staticmethod

@@ -3696,7 +3696,7 @@ class TestInterviewSessions:
 
         assert report_resp.status_code == 400
         assert report_resp.json()["detail"] == (
-            "Interview must be completed before generating report"
+            "请先完成面试，再生成报告。"
         )
 
     def test_list_interviews_returns_lightweight_summary(self):
@@ -4334,8 +4334,10 @@ class TestAgentConfirmation:
         finally:
             db.close()
 
-    def test_pending_confirmation_returns_waiting_diff_for_resume(self):
+    @pytest.mark.parametrize("language", [None, "en", "zh"])
+    def test_pending_confirmation_returns_waiting_diff_for_resume(self, language):
         """用于验证可按简历读取待确认 diff checkpoint。"""
+        metadata = {"conversation_locale": language} if language else {}
         session_id = "pending_confirmation_session"
         db = _TestingSession()
         try:
@@ -4345,6 +4347,7 @@ class TestAgentConfirmation:
                 user_id=self.user_id,
                 resume_id=self.resume_id,
                 task_type="resume_optimization",
+                metadata=metadata,
             )
             store.update_status(
                 session_id, "waiting_confirmation", current_step="call_pending"
@@ -4377,6 +4380,7 @@ class TestAgentConfirmation:
 
         assert resp.status_code == 200
         assert resp.json() == {
+            **metadata,
             "session_id": session_id,
             "status": "waiting_confirmation",
             "pending_action": {

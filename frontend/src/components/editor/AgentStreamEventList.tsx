@@ -32,7 +32,6 @@ export function AgentStreamEventList({
   onRetryToolWithFeedback,
 }: AgentStreamEventListProps) {
   const t = useTranslations('resume.editor')
-  const locale = useLocale()
   const rejected = new Set(events.flatMap(e => e.type === 'tool_rejected' ? [e.callId] : []))
   return events.map((event, index) => {
     if (event.type === 'tool_pending') {
@@ -65,17 +64,15 @@ export function AgentStreamEventList({
     }
     if (event.type === 'user_input_request') return null
     const afterRejection = events[index - 1]?.type === 'tool_rejected'
-    const content = applicantMessage(event.content, locale, afterRejection)
+    const content = applicantMessage(event.content, afterRejection)
     return renderTextEvent({ ...event, content }, index, mode, events.length)
   })
 }
 
 // Keep plans and review reasons readable in both live and saved messages.
-function applicantMessage(text: string, locale: string, afterRejection: boolean): string {
-  if (afterRejection && locale === 'en') {
+function applicantMessage(text: string, afterRejection: boolean): string {
+  if (afterRejection) {
     text = text
-      .replace(/^已取消这处修改。/, 'This change was rejected.')
-      .replace(/^已收到反馈，我会重新生成修改。/, "I'll revise this edit using your feedback.")
       .replace(/^(This change was rejected\.|I'll revise this edit using your feedback\.)(?=\S)/, '$1 ')
   }
   return text

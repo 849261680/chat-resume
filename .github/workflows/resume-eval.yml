@@ -51,8 +51,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' && github.ref_protected &&
       vars.RESUME_EVAL_ENABLED == 'true' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.live) ||
-       (github.event_name == 'push' && vars.RESUME_EVAL_ON_PUSH == 'true'))
+      github.event_name == 'workflow_dispatch' && inputs.live
     environment: resume-eval
     concurrency: resume-eval-token-pass
     runs-on: ubuntu-24.04

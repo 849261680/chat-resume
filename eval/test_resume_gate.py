@@ -150,6 +150,8 @@ def test_workflow():
     assert "secrets." not in str(jobs["offline"])
     assert jobs["live"]["environment"] == "resume-eval"
     assert "github.ref_protected" in jobs["live"]["if"]
+    assert "github.event_name == 'workflow_dispatch' && inputs.live" in jobs["live"]["if"]
+    assert "push" not in jobs["live"]["if"] and "||" not in jobs["live"]["if"]
     assert "secrets." not in str(jobs["live"]["steps"][:-1])
 
 

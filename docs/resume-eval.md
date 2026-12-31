@@ -47,7 +47,7 @@ RESUME_EVAL_OPT_IN=token-pass-only backend/.venv/bin/python -m eval.resume_gate 
 
 `resume-eval.yml` 对相关文件的 PR 和 main push 跑离线测试。默认真实任务跳过。启用前须保护 main、审查代码和依赖，在 GitHub 创建仅 main 可部署、要求独立审核且禁止自审的 resume-eval Environment。仅在该环境保存同名专用 secret，禁止仓库级密钥。审核者逐次检查运行 SHA、依赖、路由与预算。缺少保护就保持关闭。
 
-仓库变量 RESUME_EVAL_ENABLED 为 true 后，受保护 main 的 workflow_dispatch 仍需勾选 live。另设 RESUME_EVAL_ON_PUSH 为 true 才允许相关 main push 进入审批。PR 不进入真实任务。独立机器禁用共享缓存，只有最后一步注入密钥。公开日志仅显示汇总、检查结果和异常类型。含原文的 0600 JSON 留在临时目录，CI 结束即丢弃，不上传公共 artifact。如需原文复核，在受控私有环境运行并保留本地报告。
+仓库变量 RESUME_EVAL_ENABLED 为 true 后，受保护 main 的 workflow_dispatch 仍需勾选 live。PR 和 main push 仅执行离线任务，任何变量都不能让推送触发付费任务。独立机器禁用共享缓存，只有最后一步注入密钥。公开日志仅显示汇总、检查结果和异常类型。含原文的 0600 JSON 留在临时目录，CI 结束即丢弃，不上传公共 artifact。如需原文复核，在受控私有环境运行并保留本地报告。
 
 ## 真实验收记录 b6f31fa
 

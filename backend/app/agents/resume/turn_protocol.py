@@ -31,7 +31,7 @@ def should_publish_live_text_delta(raw_event: Any) -> bool:
     """用于判断文本增量是否应实时透传给前端。"""
     partial = getattr(raw_event, "partial", None)
     provider = str(getattr(partial, "provider", "") or "")
-    return provider in {"openai-agents", "deepseek"}
+    return provider in {"openai-agents", "deepseek", "gateway"}
 
 
 def _content_block_at(raw_event: Any, content_index: int) -> Any:

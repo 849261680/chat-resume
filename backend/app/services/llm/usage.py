@@ -202,14 +202,23 @@ class ModelClient(httpx.AsyncClient):
         super().__init__(**kwargs)
         self.labels = provider, model, feature
 
+    async def _send_model(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        """Gateway 拒绝时保留状态码，避免 SDK 和日志回显上游错误正文。"""
+        response = await super().send(request, **kwargs)
+        if self.labels[0] != "gateway" or response.is_success:
+            return response
+        await response.aclose()
+        return httpx.Response(response.status_code, request=request,
+                              json={"error": {"message": "AI Gateway request failed"}})
+
     async def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         """非流式直接读取已缓冲响应，流式在关闭时落库。"""
         scope = _scope.get()
         if scope is None:
-            return await super().send(request, **kwargs)
+            return await self._send_model(request, **kwargs)
         attempt = Attempt(scope, *self.labels)
         try:
-            response = await super().send(request, **kwargs)
+            response = await self._send_model(request, **kwargs)
         except BaseException:
             attempt.row.status = "failed"
             await attempt.finish()
@@ -234,6 +243,6 @@ class ModelClient(httpx.AsyncClient):
 
 def model_client(provider: str, model: str, *, feature: str | None = None, **kwargs: Any) -> httpx.AsyncClient:
     """离线评测与非用户请求保持原客户端行为。"""
-    if _scope.get() is None:
+    if _scope.get() is None and provider != "gateway":
         return httpx.AsyncClient(**kwargs)
     return ModelClient(provider, model, feature, **kwargs)

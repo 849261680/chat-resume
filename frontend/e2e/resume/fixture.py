@@ -11,6 +11,7 @@ import pdfplumber
 import uvicorn
 from reportlab.pdfgen.canvas import Canvas
 
+GATEWAY = os.environ.get("RESUME_E2E_GATEWAY") == "1"
 ROOT = Path(os.environ["RESUME_E2E_DIR"])
 SAMPLE = json.loads(Path(__file__).with_name("sample.json").read_text())
 LINES = [
@@ -88,6 +89,14 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         """先检查 PDF 提取结果，再返回固定的模型输出。"""
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if GATEWAY:
+            assert self.path == "/v1/chat/completions"
+            assert self.headers.get("Authorization") == "Bearer fixture-only"
+            assert request["model"] == "fixture/chat"
+            if request.get("stream"):
+                assert request["tools"] and "thinking" not in request
+            else:
+                assert request["response_format"] == {"type": "json_object"}
         if request.get("stream"):
             return self.stream_chat(request)
         prompt = request["messages"][-1]["content"]
@@ -95,7 +104,7 @@ class Model(BaseHTTPRequestHandler):
         lines = PLAIN_TEXT.splitlines() if plain else LINES
         normalized = " ".join(prompt.split())
         missing = [s for s in lines if " ".join(s.split()) not in normalized]
-        if missing or '"open_source"' not in prompt or self.path != "/chat/completions":
+        if missing or '"open_source"' not in prompt or self.path != ("/v1/chat/completions" if GATEWAY else "/chat/completions"):
             self.send_error(400, f"Invalid parser request, missing lines: {missing}")
             return
         SAMPLE["work_experience"][0]["id"] = "work_qa"
@@ -114,11 +123,16 @@ def serve():
         pdf.drawString(60, 780 - i * 26, line)
     pdf.save()
     os.environ["AI_PRICING_JSON"] = json.dumps({
-        "deepseek/deepseek-flash": {"version": "test", "input": 2, "cached": 0.5, "output": 3}
+        ("gateway/fixture/chat" if GATEWAY else "deepseek/deepseek-flash"): {"version": "test", "input": 2, "cached": 0.5, "output": 3}
     })
     os.environ["DEEPSEEK_RESUME_PARSER_MODEL"] = "deepseek-flash"
     with HTTPServer(("127.0.0.1", 0), Model) as server:
         os.environ["DEEPSEEK_API_BASE"] = f"http://127.0.0.1:{server.server_port}"
+        if GATEWAY:
+            os.environ.update(OPENAI_AGENTS_PROVIDER="gateway", AI_GATEWAY_API_KEY="fixture-only",
+                              AI_GATEWAY_MODEL="fixture/chat", AI_GATEWAY_RESUME_PARSER_MODEL="")
+            from app.services.llm import gateway
+            gateway.BASE_URL = f"http://127.0.0.1:{server.server_port}/v1"
         Thread(target=server.serve_forever, daemon=True).start()
         from app.entrypoints.http import resume_agent
         from app.entrypoints.http.auth import password_reset_mailer

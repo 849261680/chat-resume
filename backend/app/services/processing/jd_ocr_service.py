@@ -7,7 +7,7 @@ import logging
 import re
 
 from app.infra.config import settings
-from app.services.llm import ChatService
+from app.services.llm import ChatService, gateway
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,8 @@ class JDOcrService:
     @staticmethod
     def _candidate_models() -> list[str]:
         """用于处理candidate模型列表。"""
+        if gateway.enabled():
+            return [gateway.model_id(settings.AI_GATEWAY_VISION_MODEL)]
         models = [
             settings.OPENROUTER_VISION_MODEL,
             *settings.OPENROUTER_VISION_FALLBACK_MODELS.split(","),
@@ -92,7 +94,9 @@ class JDOcrService:
 
     @staticmethod
     def _openrouter_chat_service(model: str) -> ChatService:
-        """用于创建 JD 图片 OCR 专用的 OpenRouter 视觉模型客户端。"""
+        """用于创建 JD 图片 OCR 专用的视觉模型客户端。"""
+        if gateway.enabled():
+            return ChatService(feature="jd_ocr")
         return ChatService(
             model=model,
             api_key=settings.OPENROUTER_API_KEY,

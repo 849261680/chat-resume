@@ -15,6 +15,8 @@ from typing import Any, Dict
 
 import httpx
 
+from app.infra.config import settings
+from app.services.llm import gateway
 from app.services.llm.usage import model_client
 from dotenv import load_dotenv
 
@@ -49,11 +51,18 @@ def _restore_work_item(item: dict[str, Any], originals: dict[str, list[dict[str,
 
 
 class AIResumeParser:
-    """使用 DeepSeek 或 OpenRouter 解析简历。"""
+    """使用服务端配置的模型解析简历。"""
 
     def __init__(self):
         """用于初始化当前对象。"""
         self.file_service = FileService()
+        if gateway.enabled():
+            self.provider = "gateway"
+            self.api_key = gateway.api_key()
+            self.api_base = gateway.BASE_URL
+            self.model = gateway.model_id(settings.AI_GATEWAY_RESUME_PARSER_MODEL)
+            self.max_retries = 1
+            return
         agent = os.getenv("OPENAI_AGENTS_PROVIDER", "").strip().lower()
         default = "deepseek" if agent == "deepseek" else "openrouter"
         self.provider = os.getenv("RESUME_PARSER_PROVIDER", "").strip().lower() or default
@@ -139,6 +148,8 @@ class AIResumeParser:
                 "response_format": {"type": "json_object"},
                 "thinking": {"type": "disabled"},
             }
+        elif self.provider == "gateway":
+            options = {"response_format": {"type": "json_object"}}
         else:
             headers.update({
                 "HTTP-Referer": "https://chat-resume.com",

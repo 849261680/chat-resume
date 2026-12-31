@@ -1,7 +1,7 @@
 """
 AI 聊天服务模块
 
-提供基于 OpenRouter 的统一 AI 聊天接口。
+提供 OpenAI 兼容的统一 AI 聊天接口。
 """
 
 import asyncio
@@ -11,6 +11,7 @@ from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, overload
 
 import httpx
 
+from app.services.llm import gateway
 from app.services.llm.usage import model_client
 
 from app.infra.config import settings
@@ -32,6 +33,15 @@ class ChatService:
         extra_headers: dict[str, str] | None = None,
     ):
         """用于初始化聊天服务并允许按场景覆盖模型。"""
+        if gateway.enabled():
+            provider_name = "gateway"
+            api_key = gateway.api_key()
+            api_base = gateway.BASE_URL
+            override = (
+                settings.AI_GATEWAY_VISION_MODEL if feature == "jd_ocr"
+                else settings.AI_GATEWAY_CHAT_MODEL
+            )
+            model = gateway.model_id(override)
         self.provider_name = provider_name
         self.api_key = api_key if api_key is not None else settings.OPENROUTER_API_KEY
         self.api_base = api_base if api_base is not None else settings.OPENROUTER_API_BASE
@@ -47,11 +57,15 @@ class ChatService:
         self.headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://chat-resume.com",
-            "X-Title": "Chat Resume AI Assistant",
         }
-        if extra_headers:
-            self.headers.update(extra_headers)
+        if gateway.enabled():
+            self.max_retries = 0
+        else:
+            self.headers.update({
+                "HTTP-Referer": "https://chat-resume.com",
+                "X-Title": "Chat Resume AI Assistant",
+                **(extra_headers or {}),
+            })
         self.client = model_client(provider_name, self.model, feature=feature, timeout=self.timeout)
 
     async def __aenter__(self):

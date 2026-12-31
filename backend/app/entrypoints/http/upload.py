@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from app.entrypoints.http.deps import get_current_user, require_active_subscription
 from app.infra.config import settings
+from app.services.llm import gateway
 from app.infra.rate_limit import limit
 from app.infra.database import SessionLocal, get_db
 from app.models.resume import ResumeUploadJob
@@ -103,6 +104,8 @@ def _format_jd_ocr_error(exc: Exception) -> str:
         or "violation of provider Terms Of Service" in message
         or "AI服务请求失败: 403" in message
     ):
+        if gateway.enabled():
+            return "JD 图片识别请求被拒绝，请检查模型权限、图片支持和额度。"
         return _JD_OCR_PROVIDER_REJECTION_DETAIL
     return "JD 图片识别失败，请稍后重试"
 

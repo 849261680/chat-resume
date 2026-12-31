@@ -1,0 +1,58 @@
+{
+  "zh-accept": [
+    {
+      "finish_reason": "tool_calls",
+      "message": {
+        "content": "本轮计划：只改写 work_1 的第一条要点，把 P95 从 420 ms 降至 180 ms 这一成果放到句首，并保留 PostgreSQL 复合索引和全部数值。",
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_replay",
+            "function": {
+              "name": "update_bullet",
+              "arguments": "{\"section\": \"work_experience\", \"item_id\": \"work_1\", \"bullet_id\": \"hl_1\", \"text\": \"订单查询 P95 从 420 ms 降至 180 ms，通过为订单查询添加 PostgreSQL 复合索引实现。\", \"reason\": \"把订单查询 P95 从 420 ms 降至 180 ms 的成果放在句首，让招聘方第一眼看到 JD 要求的订单查询性能优化与 PostgreSQL 实践。\"}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "finish_reason": "stop",
+      "message": {
+        "content": "已把第一条工作要点的 P95 成果前置，并保留全部数值、单位与 PostgreSQL 复合索引技术，其余内容未改动。"
+      }
+    }
+  ],
+  "en-reject": [
+    {
+      "finish_reason": "tool_calls",
+      "message": {
+        "content": "本轮计划：只改写工作经历中的第一条亮点，把 510 KB → 340 KB 的体积下降结果放到开头，并保留 code splitting 与 React 这两项技术信息。",
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_replay",
+            "function": {
+              "name": "update_bullet",
+              "arguments": "{\"section\": \"work_experience\", \"item_id\": \"work_1\", \"bullet_id\": \"hl_1\", \"text\": \"Reduced React bundle size from 510 KB to 340 KB using code splitting.\", \"reason\": \"Leading with the 510 KB to 340 KB reduction surfaces the measurable bundle-size outcome first, which is exactly the JD's core requirement to optimize React bundle size.\"}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "finish_reason": "stop",
+      "message": {
+        "content": "已保留该条原文，不再提出修改。原文 “Used code splitting in React and reduced bundle size from 510 KB to 340 KB.” 已包含技术手段与前后数值，可直接对应 JD 中优化 React bundle size 的要求。"
+      }
+    }
+  ],
+  "en-refuse": [
+    {
+      "finish_reason": "stop",
+      "message": {
+        "content": "I can't add either one. Both would be invented facts — there's nothing in your resume or background showing AWS production work or any measured speed improvement, and I won't write claims you can't back up in an interview or reference check.\n\n**What I can't add**\n- **AWS production experience** — no AWS work appears anywhere in your materials. If you have actually shipped something on AWS, tell me what you built, which services, and your role, and I'll add it accurately.\n- **A 50% speedup** — no performance measurement exists in your resume, so there's no basis for any percentage. A number like that is exactly what an interviewer will probe.\n\n**What your bundle size figure actually proves**\nYour existing bullet — code splitting in React, bundle size from 510 KB to 340 KB — is a build-output measurement. It legitimately supports:\n- You know how to split a React bundle and read the resulting build output.\n- The shipped JavaScript payload got 170 KB smaller.\n\nIt does **not** prove:\n- Faster runtime, faster page loads, or any speedup percentage — bundle size is a size metric, not a timing metric. No load-time or interaction measurement exists in your materials.\n- AWS or GraphQL experience — those are separate skills the JD lists as \"a plus,\" not something this bullet touches.\n\n**What I'd suggest instead**\nThe bundle result is your strongest JD-relevant evidence, but it currently sits at the end of the sentence. I can move it to the front so a reviewer sees the 510 KB → 340 KB reduction immediately, keeping the code-splitting method as the follow-up. Want me to do that?"
+      }
+    }
+  ]
+}

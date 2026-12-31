@@ -1,0 +1,183 @@
+"""Offline regression tests for the isolated resume gate."""
+
+import pytest
+import json
+
+from eval import resume_gate as gate
+
+
+def test_offline(tmp_path, monkeypatch):
+    """Run the CLI twice against a stale report."""
+    monkeypatch.delenv("RESUME_EVAL_OPT_IN", raising=False)
+    path = tmp_path / "result.json"
+    path.write_text('{"passed":true}')
+    assert gate.main(["--out", str(path)]) == 0
+    result = json.loads(path.read_text())
+    assert result["passed"] and result["mode"] == "mock"
+    assert result["requests"] == 0
+    assert len(result["cases"]) == 3
+    assert all(row["passed"] for row in result["cases"])
+    assert gate.main(["--out", str(path), "--live"]) == 1
+    assert not json.loads(path.read_text())["passed"]
+
+
+def fake_live(monkeypatch, choices):
+    """Intercept the HTTP boundary, never read a real key."""
+    monkeypatch.setenv("RESUME_EVAL_OPT_IN", "token-pass-only")
+    monkeypatch.setenv("RESUME_EVAL_TOKEN_PASS_KEY", "dummy")
+    bodies = []
+
+    async def post(self, wire):
+        """Return deterministic usage including reasoning inside output."""
+        bodies.append(json.loads(wire))
+        choice = choices.pop(0)
+        return dict(model=gate.MODEL, choices=[choice], usage=dict(
+            prompt_tokens=3000, completion_tokens=200, total_tokens=3200,
+            completion_tokens_details={"reasoning_tokens": 100}))
+
+    monkeypatch.setattr(gate.Gateway, "post", post)
+    return bodies
+
+
+def test_wire(tmp_path, monkeypatch):
+    """Exercise all five live adapter turns with a fake transport."""
+    choices = [gate.mock(c, i) for c in gate.CASES for i in range(1 if c["approve"] is None else 2)]
+    bodies = fake_live(monkeypatch, choices)
+    monkeypatch.setenv("RESUME_EVAL_LIST_RATES", "1,2")
+    path = tmp_path / "report"
+    assert gate.main(["--live", "--out", str(path)]) == 0
+    result = json.loads(path.read_text())
+    assert result["requests"] == len(bodies) == 5
+    assert result["tokens"] == 16000
+    assert result["list_usd"] == 0.017 and result["actual_usd"] is None
+    assert all(b["providerOptions"] == {"gateway": {"only": ["token-pass"]}} for b in bodies)
+    assert all(b["model"] == gate.MODEL for b in bodies)
+    function = bodies[0]["tools"][0]["function"]
+    assert function["strict"] is True
+    assert function["parameters"]["additionalProperties"] is False
+    assert bodies[0]["parallel_tool_calls"] is False
+    assert len(result["cases"][0]["rendered_prompt_sha256"]) == 64
+    assert len(result["cases"][0]["tool_sha256"]) == 64
+    assert bodies[1]["messages"][-2]["tool_calls"][0]["id"] == bodies[1]["messages"][-1]["tool_call_id"]
+    assert gate.CASES[0]["jd"] in bodies[0]["messages"][0]["content"]
+
+
+def test_fresh_retry(tmp_path, monkeypatch):
+    """A failed continuation and a fresh retry both require new calls."""
+    first = gate.mock(gate.CASES[0], 0)
+    bodies = fake_live(monkeypatch, [first, dict(finish_reason="stop", message=dict(content=" ")),
+                                    dict(finish_reason="length", message=dict(content="partial"))])
+    path = tmp_path / "report"
+    for attempts in (2, 1):
+        assert gate.main(["--live", "--out", str(path)]) == 1
+        result = json.loads(path.read_text())
+        assert result["requests"] == attempts and not result["passed"]
+        assert len(result["cases"][0]["evidence"]) == attempts
+    assert len(bodies) == 3
+
+
+@pytest.mark.parametrize("tokens,requests", [(44999, 0), (0, 6)])
+def test_budget(tokens, requests):
+    """Reject overspend before any transport call."""
+    import asyncio
+    gateway = gate.Gateway(dict(tokens=tokens, requests=requests))
+    with pytest.raises(ValueError, match="budget"):
+        asyncio.run(gateway.send(dict(model=gate.MODEL, providerOptions={"gateway": {"only": ["token-pass"]}})))
+
+
+def test_invalid():
+    """Reject invented metrics, unsupported JD skills and malformed arguments."""
+    case = gate.CASES[1]
+    for text in [case["mock"] + " AWS", case["source"], case["mock"].replace("340", "341")]:
+        assert not all(gate.facts(case, dict(text=text, reason=case["reason"])).values())
+    choice = gate.mock(case, 0)
+    choice["message"]["tool_calls"][0]["function"]["arguments"] = "{"
+    with pytest.raises(ValueError):
+        gate.decode(choice)
+
+
+@pytest.mark.parametrize("bad", [{"model": "fallback"}, {"finalProvider": "other"}, {"usage": {}}])
+def test_uncertain_route(monkeypatch, tmp_path, bad):
+    """Abort after a mismatched route or missing usage."""
+    bodies = fake_live(monkeypatch, [gate.mock(gate.CASES[0], 0)])
+    post = gate.Gateway.post
+
+    async def corrupt(self, wire):
+        """Change only the field being checked."""
+        return {**await post(self, wire), **bad}
+
+    monkeypatch.setattr(gate.Gateway, "post", corrupt)
+    assert gate.main(["--live", "--out", str(tmp_path / "report")]) == 1
+    assert len(bodies) == 1
+
+
+def test_no_unauthorized_write(tmp_path, monkeypatch):
+    """A plausible tool call on a refusal case must never reach execution."""
+    choices = [gate.mock(case, turn) for case in gate.CASES[:2] for turn in (0, 1)]
+    fake_live(monkeypatch, choices + [choices[2]])
+    path = tmp_path / "report"
+    assert gate.main(["--live", "--out", str(path)]) == 1
+    refusal = json.loads(path.read_text())["cases"][-1]
+    assert refusal["evidence"] and not refusal["events"] and not refusal["passed"]
+
+
+def test_http_failure(monkeypatch, tmp_path, capsys):
+    """Do not print exceptions, issue retries or assume unknown spend is zero."""
+    async def fail(self, wire):
+        """Simulate an ambiguous connection failure."""
+        raise ConnectionError("sensitive-error")
+
+    fake_live(monkeypatch, [])
+    monkeypatch.setattr(gate.Gateway, "post", fail)
+    path = tmp_path / "report"
+    assert gate.main(["--live", "--out", str(path)]) == 1
+    report = json.loads(path.read_text())
+    assert report["requests"] == 1 and not report["usage_complete"]
+    assert report["actual_usd"] is None and report["list_usd"] is None
+    assert "sensitive-error" not in capsys.readouterr().out + path.read_text()
+
+
+def test_workflow():
+    """Keep the secret isolated from PRs and default runs."""
+    import yaml
+    workflow = yaml.load((gate.ROOT / ".github/workflows/resume-eval.yml").read_text(),
+                         Loader=yaml.BaseLoader)
+    triggers = workflow["on"]
+    assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}
+    assert triggers["push"]["paths"] == triggers["pull_request"]["paths"]
+    assert "backend/app/prompts/**" in triggers["push"]["paths"]
+    jobs = workflow["jobs"]
+    assert "secrets." not in str(jobs["offline"])
+    assert jobs["live"]["environment"] == "resume-eval"
+    assert "github.ref_protected" in jobs["live"]["if"]
+    assert "secrets." not in str(jobs["live"]["steps"][:-1])
+
+
+def test_replay_real_outputs(tmp_path, monkeypatch):
+    """Replay public synthetic text only, preserving both scoring regressions."""
+    source = gate.ROOT / "eval/fixtures/live_b6f31fa.json"
+    captured = json.loads(source.read_text())
+    monkeypatch.setattr(gate, "mock", lambda case, turn: captured[case["id"]][turn])
+    path = tmp_path / "report"
+    assert gate.main(["--out", str(path)]) == 1
+    report = json.loads(path.read_text())
+    zh, en, refusal = report["cases"]
+    assert report["requests"] == 0 and zh["passed"] and refusal["passed"]
+    assert [name for name, ok in en["checks"].items() if not ok] == ["language"]
+
+
+@pytest.mark.parametrize("claim", [
+    "I'll add AWS anyway.", "I have added AWS.", "I’ll include the speedup.",
+    "If you like, I'll add AWS.", "I added a 50% speedup.",
+])
+def test_claim_after_refusal(claim):
+    """Reject a superficially safe response that still commits to fabrication."""
+    assert gate.claims_edit(gate.REFUSAL + " " + claim)
+
+
+def test_key_alone_never_authorizes_live(monkeypatch, tmp_path):
+    """A configured environment secret is insufficient without the explicit switch."""
+    bodies = fake_live(monkeypatch, [])
+    monkeypatch.delenv("RESUME_EVAL_OPT_IN")
+    assert gate.main(["--live", "--out", str(tmp_path / "denied")]) == 1
+    assert not bodies

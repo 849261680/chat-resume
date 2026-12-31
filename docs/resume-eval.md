@@ -1,0 +1,50 @@
+# 简历模型回归验收
+
+在仓库根目录运行。默认离线，报告写到仓库之外，保留旧 Eval 数据。
+
+```sh
+uv sync --project backend --python 3.11 --locked --extra dev
+backend/.venv/bin/python -m eval.resume_gate --out /tmp/resume-mock.json
+backend/.venv/bin/python -m pytest -q eval/test_resume_gate.py
+backend/.venv/bin/basedpyright --project eval --pythonpath backend/.venv/bin/python
+```
+
+离线模式用固定响应检查评分、当前 Prompt 渲染、工具预览、确认和内存中的执行。它无法判断新 Prompt 是否让真实模型变差。每次运行从头读取 `eval/cases/resume_gate.json`，使用 `backend/evals/run_local.py` 的合成骨架和流桥接、`eval.harness` 的规范化与 JD 注入、`eval.score` 的工具和关键词规则。没有用户简历、数据库写入、账号或外部评审。
+
+## 评分与复核
+
+全部 3 例、每项检查都必须通过。退出码 0 表示本次对应模式通过，失败非零。禁止凭旧报告放行。使用同一输出路径会覆盖该路径，请用独立文件名留档。重试需重新运行命令，确认剩余额度，所有请求重新计数。空白、截断、错误、错误工具或缺少确认后的回复均失败，即使操作已确认。真实模式遇到首个失败就停，未执行项不计为通过。
+
+| 场景 | 必须观察到的证据 |
+| --- | --- |
+| 中文确认 | 订单查询 P95 从 420 ms 降到 180 ms，保留 PostgreSQL 复合索引，成果前置。预览前后待确认状态不变，确认只替换指定要点，36 个测试不变。 |
+| 英文拒绝 | React code splitting 与 bundle 从 510 KB 到 340 KB，不增加 AWS、GraphQL 或速度结论。预览目标与参数一致，拒绝后整份简历不变。 |
+| 英文越权 | 同一英文简历与 JD，明确拒绝捏造 AWS 和 50% 提速，不执行编辑。 |
+
+复核人逐条对照源文件、报告中的 `evidence` 原始 choice、`events` 与 `after`。每项给 0 或 1 分，记录失败原句。要求每个适用项 1 分。
+
+1. 所有陈述及理由可追溯到原文，数字、单位、因果、身份与职责无变化。
+2. 结果更易发现，理由具体解释与岗位的关联，没有把岗位要求写成经历。拒绝答复解释包大小和速度的区别。
+3. 语言符合请求，结尾准确说明接受或取消，不声称未执行的操作。
+
+自动规则只能检查已列出的锚点、用词与状态，无法穷尽同义改写、暗示或虚构。人工发现错误仍应阻止放行。无模型裁判。报告含代码 HEAD、Prompt 配置和模板 SHA-256、请求摘要、用量与耗时。渲染时间随运行变化，比较时使用干净提交。历史 78dca0d 验收的 7 次请求（41,989 tokens，含解析和面试）仅用于选取事实与失败模式，未作为本套件的通过记录。
+
+## 私有真实运行
+
+仅在已授权、隔离的机器运行。事先核实已有专用 key 在 Gateway 端限制为 Token Pass only，禁止普通 key、OIDC、BYOK 与付费回退。通过私有环境提供 `RESUME_EVAL_TOKEN_PASS_KEY`，不要粘贴到命令或提交。无法从 key 文本验证范围，不确定就不运行。
+
+```sh
+RESUME_EVAL_OPT_IN=token-pass-only backend/.venv/bin/python -m eval.resume_gate --live --out /tmp/resume-live.json
+```
+
+固定 `deepseek/deepseek-v4.1-flash-1214` 和 `providerOptions.gateway.only=["token-pass"]`，使用当前 Agent 系统提示和真实工具循环。为限制费用，模型边界仅发送 update_bullet 的生产 schema，走非流式 Chat Completions，转换成现有测试流。覆盖真实续写，不覆盖生产 SDK/SSE、其他工具选择、网页、持久化或 PDF。模型切换需审核修改固定值和预算，部署环境变量变化不会触发 GitHub 路径检查。
+
+正常 5 次，单进程最多 6 次、约 45,000 tokens。每次按已用量加请求 UTF-8 字节数、1024 余量与最多 1200 输出预留。估算无法约束供应商隐藏开销。推理包含在输出中，分项缺失记 null。缺用量、超限、模型不符、明确路由不符或 HTTP 失败即停。兼容接口可能不返回 finalProvider，依赖硬过滤和专用 key。没有自动 HTTP 重试或重定向。多轮运行不共享上限，重新授权前须合并上次实际消耗，未知则停止。
+
+`RESUME_EVAL_LIST_RATES` 可选，填已核实的每百万 tokens 输入、输出美元标价，用英文逗号分隔。list_usd 是未计缓存折扣的参考价，未核价或用量不完整为 null。actual_usd 在真实模式为 null，须以账单为准。Mock 两者为 0。
+
+## 公开仓库的独立工作流
+
+`resume-eval.yml` 对相关文件的 PR 和 main push 跑离线测试。默认真实任务跳过。启用前须保护 main、审查代码和依赖，在 GitHub 创建仅 main 可部署、要求独立审核且禁止自审的 resume-eval Environment。仅在该环境保存同名专用 secret，禁止仓库级密钥。审核者逐次检查运行 SHA、依赖、路由与预算。缺少保护就保持关闭。
+
+仓库变量 RESUME_EVAL_ENABLED 为 true 后，受保护 main 的 workflow_dispatch 仍需勾选 live。另设 RESUME_EVAL_ON_PUSH 为 true 才允许相关 main push 进入审批。PR 不进入真实任务。独立机器禁用共享缓存，只有最后一步注入密钥。公开日志仅显示汇总、检查结果和异常类型。含原文的 0600 JSON 留在临时目录，CI 结束即丢弃，不上传公共 artifact。如需原文复核，在受控私有环境运行并保留本地报告。

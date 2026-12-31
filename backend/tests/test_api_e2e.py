@@ -5981,3 +5981,41 @@ def test_saved_edit_survives_continuation_failure(client, monkeypatch, raises):
     latest = client.get(f"/api/resumes/{rid}", headers=headers).json()
     assert latest["content"]["personal_info"]["name"] == "Saved"
     assert latest["revision"] == original["revision"] + 1
+
+
+def test_agent_failed_write_is_not_confirmed(client, monkeypatch):
+    """数据库拒写时不发送确认，恢复后可重新发起且仅写一次。"""
+    from app.agents.resume.agent import ResumeAgent
+
+    async def stream(agent, **kwargs):
+        """模拟确认后等待持久化的修改。"""
+        content = kwargs["resume_content"]
+        content["personal_info"]["name"] = "Retry"
+        yield {"tool_confirmed": True, "call_id": "retry", "resume_content": content}
+        yield {"done": True, "resume_content": content}
+
+    monkeypatch.setattr(ResumeAgent, "optimize_stream", stream)
+    email = "guard@example.com"
+    _register(client, email)
+    headers = _auth_headers(_login(client, email))
+    original = client.post("/api/resumes/", headers=headers, json={
+        "title": "original", "content": _empty_resume_content(),
+    }).json()
+    rid = original["id"]
+    data = {"resume_id": rid, "message": "edit"}
+    with _engine.begin() as conn:
+        conn.exec_driver_sql("""CREATE TRIGGER reject_write BEFORE UPDATE OF content ON resumes
+                                BEGIN SELECT RAISE(ABORT, 'resume_revision_required'); END""")
+    response = client.post("/api/ai/chat/stream", headers=headers, json=data)
+    events = _sse_events(response)
+    assert events[-1]["error"] and events[-1]["done"]
+    assert "resume_revision_required" not in response.text
+    assert not any(e.get("tool_confirmed") for e in events)
+    assert client.get(f"/api/resumes/{rid}", headers=headers).json() == original
+    with _engine.begin() as conn:
+        conn.exec_driver_sql("DROP TRIGGER reject_write")
+    retry = client.post("/api/ai/chat/stream", headers=headers, json=data)
+    assert any(e.get("tool_confirmed") for e in _sse_events(retry))
+    saved = client.get(f"/api/resumes/{rid}", headers=headers).json()
+    assert saved["revision"] == original["revision"] + 1
+    assert saved["content"]["personal_info"]["name"] == "Retry"

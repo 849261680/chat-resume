@@ -316,3 +316,37 @@ test('首轮确认后主动停止不显示成功或失败', async ({ page }) => 
   await expect(page.getByText(/Your edit was saved/)).toHaveCount(0)
   expect(JSON.parse(inspect('read', id)).work_experience[0].highlights).toHaveLength(1)
 })
+
+test('旧接口不返回版本时保留未提交草稿，读取新版后才能恢复保存', async ({ page }) => {
+  test.setTimeout(90000)
+  const id = await upload(page, 'sample.pdf')
+  await page.getByText('先跳过').click()
+  const path = '**/api/resumes/' + id
+  let writes = 0
+  await page.route(path, async route => {
+    if (route.request().method() === 'GET') {
+      const response = await route.fetch()
+      const json = await response.json()
+      delete json.revision
+      return route.fulfill({ response, json })
+    }
+    if (route.request().method() === 'PUT') writes++
+    return route.fallback()
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '个人', exact: true }).click()
+  const input = page.getByPlaceholder('请输入您的姓名')
+  await input.fill('Local only')
+  const recover = page.getByRole('button', { name: '保留草稿并加载最新版' })
+  await expect(recover).toBeVisible()
+  expect(writes).toBe(0)
+  await page.unroute(path)
+  await recover.click()
+  await expect(input).toHaveValue(sample.personal_info.name)
+  await expect(page.getByRole('textbox', { name: /本页草稿备份/ })).toHaveValue(/Local only/)
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT'
+    && r.url().endsWith('/resumes/' + id))
+  await input.fill('Recovered')
+  expect((await saved).status()).toBe(200)
+  checkRecord(id, 'Recovered')
+})

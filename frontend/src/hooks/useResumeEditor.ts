@@ -244,6 +244,7 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     if (!draft) return
     try {
       const latest = await resumeApi.getResume(draft.id)
+      if (!Number.isInteger(latest.revision)) throw new Error()
       const current = resumeRef.current
       if (!current || current.id !== latest.id || current.owner_id !== latest.owner_id) return
       setBackups(previous => [...previous, current])
@@ -260,7 +261,7 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     if (!base || hasUnsavedChangesRef.current) return
     try {
       const latest = await resumeApi.getResume(base.id)
-      if (resumeRef.current !== base || hasUnsavedChangesRef.current || latest.revision < base.revision) return
+      if (resumeRef.current !== base || hasUnsavedChangesRef.current || !Number.isInteger(latest.revision) || latest.revision < base.revision) return
       syncResumeSnapshot(latest, { saved: true })
       setResume(latest)
       const visible = (content as Record<string, unknown>)._visible_modules

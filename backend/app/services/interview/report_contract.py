@@ -34,6 +34,11 @@ def usable_report(data: Any, language: str, *, cached: bool = True) -> bool:
         "模型没有返回可验证的结构化评估，当前只能基于已保存问答给出保守建议。"
     ):
         return False
+    if is_english(language):
+        if not re.search("[a-zA-Z]", summary) or re.search("[一-鿿]", summary):
+            return False
+    elif not re.search("[一-鿿]", summary):
+        return False
     if cached and set(data) == {"summary"}:
         return True
     # Older reports may contain only strengths and weaknesses with no verdict.
@@ -51,5 +56,5 @@ def usable_report(data: Any, language: str, *, cached: bool = True) -> bool:
     if not all(isinstance(text, str) and text.strip() for text in texts):
         return False
     if is_english(language):
-        return bool(re.search("[a-zA-Z]", texts[0])) and not re.search("[一-鿿]", " ".join(texts))
-    return bool(re.search("[一-鿿]", texts[0]))
+        return not re.search("[一-鿿]", " ".join(texts))
+    return True

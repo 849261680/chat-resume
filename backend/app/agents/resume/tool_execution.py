@@ -57,10 +57,15 @@ def _rejection_message(
     target = bullet_target(normalize_resume_tool_input(tool_name, edit))
     context["edit_feedback"] = feedback
     context["feedback_target"] = target
+    if feedback and context.get("locale") == "en":
+        return f"The user rejected this edit. Respond in English. Feedback: {feedback}"
     if feedback:
         return f"用户拒绝了此修改，并反馈：{feedback}"
     if tool_name == "update_bullet" and all(target):
         context.setdefault("declined_bullets", set()).add(target)
+    if context.get("locale") == "en":
+        return ("The user rejected this edit. Keep the original. Do not propose it again, "
+                "rephrase it or ask follow-up questions. Acknowledge in English.")
     return "用户拒绝了此修改。保留原文，本轮禁止再次提议修改这一条。不要追问或换词重试。"
 
 

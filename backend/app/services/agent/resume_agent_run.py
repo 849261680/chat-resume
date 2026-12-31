@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 from uuid import uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.agents.resume.language import conversation_language, notice
 from app.agents.resume.harness import ResumeAgentHarness
 from app.infra.request_context import log_context
 from app.runtime.permissions import confirmation_manager
@@ -51,6 +52,12 @@ class ResumeAgentStreamInput:
     agent_type: str = "resume"
     is_interview: bool = False
     locale: str = "zh"
+    conversation_locale: str | None = None
+
+    @property
+    def reply_locale(self) -> str:
+        """Keep UI locale available for old requests without resolved conversation metadata."""
+        return self.conversation_locale or self.locale
 
     def agent_message(self) -> str:
         """首轮优先交付可确认的改写，指令不写入聊天记录。"""
@@ -65,7 +72,8 @@ class ResumeAgentStreamInput:
             "If a bullet already leads with the result and explains how, leave it alone. "
             "If all are strong, give a one-sentence explanation only. No questions or tools. "
             "If too vague, use ask_user for ONE specific action only, with short neutral options, no assumed achievements. "
-            f"Reply in {'English' if self.locale == 'en' else 'Chinese'}, including questions and edits."
+            f"Reply in {'English' if self.reply_locale == 'en' else 'Chinese'}, including questions and reasons. "
+            "Preserve the original language of each resume passage."
         )
 
 
@@ -121,7 +129,7 @@ class ResumeAgentRunOrchestrator:
         original_resume = deepcopy(resume_content)
 
         if (session.metadata_json or {}).get("resume_revision", 1) != revision:
-            raise HTTPException(409, "简历已更新，请根据最新版重新生成建议。")
+            raise HTTPException(409, notice("conflict", (session.metadata_json or {}).get("conversation_locale", "zh")))
 
         result = ResumeAgentHarness(self.db, session_store=store).resume_session(
             session_id=session_id,
@@ -208,6 +216,11 @@ class ResumeAgentRunOrchestrator:
             client_request_id=request.client_request_id,
         ):
             try:
+                previous = AgentSessionStore(self.db).conversation_locale(request.user_id, request.resume_id)
+                message = "" if request.client_request_id == "ai_first_analysis" else request.message
+                request = replace(
+                    request, conversation_locale=conversation_language(message, previous, request.locale),
+                )
                 async for event in self._run_stream(
                     request=request,
                     session_id=session_id,
@@ -215,10 +228,11 @@ class ResumeAgentRunOrchestrator:
                 ):
                     yield event
             except HTTPException as exc:
-                yield self._record_stream_failure(session_id, str(exc.detail))
+                key = {403: "forbidden", 404: "missing", 409: "conflict"}.get(exc.status_code, "unavailable")
+                yield self._record_stream_failure(session_id, notice(key, request.reply_locale))
             except Exception:
                 logger.exception("Resume agent stream failed")
-                yield self._record_stream_failure(session_id, "AI服务暂时不可用，请稍后重试。")
+                yield self._record_stream_failure(session_id, notice("unavailable", request.reply_locale))
 
     def _record_stream_failure(self, session_id: str, message: str) -> ResumeStreamEvent:
         """保留已提交的修改，让实时连接与回放读到同一条失败终帧。"""
@@ -262,7 +276,7 @@ class ResumeAgentRunOrchestrator:
         yield self._record_stream_event(
             store,
             session_id=session_id,
-            event=session_started_event(session_id),
+            event=session_started_event(session_id, request.reply_locale),
         )
 
         latest_resume_content = None
@@ -355,7 +369,7 @@ class ResumeAgentRunOrchestrator:
         event_stream = harness.run_resume_stream(
             session_id=session_id,
             agent=self.agent_factory(),
-            locale=request.locale,
+            locale=request.reply_locale,
             user_message=request.agent_message(),
             resume_content=resume_content,
             conversation_history=conversation_history,
@@ -391,6 +405,7 @@ class ResumeAgentRunOrchestrator:
     ) -> None:
         """用于创建持久化 session 并记录首条用户消息。"""
         harness.create_resume_session(
+            conversation_locale=request.reply_locale,
             revision=revision,
             session_id=session_id,
             user_id=request.user_id,

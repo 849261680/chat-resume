@@ -38,6 +38,7 @@ class AgentSessionStore:
         )
         session = AgentSession(
             id=session_id or uuid4().hex,
+            created_at=datetime.now(timezone.utc),
             user_id=user_id,
             resume_id=resume_id,
             task_type=task_type,
@@ -135,6 +136,16 @@ class AgentSessionStore:
         if event_type is not None:
             query = query.filter(AgentEvent.event_type == event_type)
         return query.order_by(AgentEvent.sequence.desc()).first()
+
+    def conversation_locale(self, user_id: int, resume_id: int) -> str | None:
+        """Read only the latest run for this user's resume, independent of late confirmations."""
+        row = self.db.query(AgentSession.metadata_json).filter(
+            AgentSession.user_id == user_id,
+            AgentSession.resume_id == resume_id,
+            AgentSession.task_type == "resume_optimization",
+        ).order_by(AgentSession.created_at.desc()).first()
+        locale = (row[0] or {}).get("conversation_locale") if row else None
+        return locale if locale in ("en", "zh") else None
 
     def get_latest_waiting_confirmation_session(
         self,

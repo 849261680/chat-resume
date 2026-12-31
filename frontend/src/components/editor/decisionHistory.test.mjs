@@ -23,12 +23,12 @@ function renderDecision(type, content, mode = 'history') {
     element(AgentStreamEventList, { events, mode })))
 }
 
-test('declined edit history has no success indicator and translates only the status prefix', () => {
-  const html = renderDecision('tool_rejected', '已取消这处修改。The original is intact.')
-  assert.doesNotMatch(html, /Tool result|<svg[^>]*text-emerald-600|已取消这处修改/)
+test('declined edit history has no success indicator and preserves the conversation language on an English page', () => {
+  const html = renderDecision('tool_rejected', '已取消这处修改。保留了原文。')
+  assert.doesNotMatch(html, /Tool result|<svg[^>]*text-emerald-600/)
   assert.match(html, /<svg[^>]*text-red-500/)
-  assert.match(html, /This change was rejected\. The original is intact\./)
-  assert.match(renderDecision('tool_rejected', '已收到反馈，我会重新生成修改。'), /revise this edit using your feedback/)
+  assert.match(html, /已取消这处修改。保留了原文。/)
+  assert.match(renderDecision('tool_rejected', '已收到反馈，我会重新生成修改。'), /已收到反馈，我会重新生成修改。/)
   assert.match(renderDecision('tool_confirmed', 'Done.'), /Tool result/)
 })
 

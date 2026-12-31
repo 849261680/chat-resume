@@ -223,7 +223,8 @@ class ResumeAgentHarnessTests(unittest.IsolatedAsyncioTestCase):
             session_id=session_id,
             user_id=self.user.id,
             resume_id=self.resume.id,
-            user_message="优化项目简介",
+            user_message="Improve this Chinese project summary",
+            conversation_locale="en",
             visible_modules=["projects"],
         )
         store.update_status(session_id, "waiting_confirmation", current_step="call_1")
@@ -265,6 +266,7 @@ class ResumeAgentHarnessTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result["success"])
         self.assertTrue(result["applied"])
+        self.assertIn("Session resumed", result["message"])
         self.assertEqual(resume["projects"][0]["overview"], "恢复后的简介")
         self.assertEqual(store.get_session(session_id).status, "completed")
         self.assertEqual(

@@ -72,9 +72,10 @@ async def stream_interview_report(
         "interview_report.requested",
         extra={"session_id": session_id, "user_id": user_id},
     )
+    session = get_session_for_user(db, session_id, user_id)
+    language = session.language
     try:
-        session = get_session_for_user(db, session_id, user_id)
-        yield _report_phase(session.language, "validate_session", "running", 5)
+        yield _report_phase(language, "validate_session", "running", 5)
         if session.status != "completed":
             logger.warning(
                 "interview_report.invalid_status",
@@ -86,6 +87,7 @@ async def stream_interview_report(
             )
             raise ServiceValidationError(
                 "Interview must be completed before generating report"
+                if is_english(session.language) else "请先完成面试，再生成报告。"
             )
         yield _report_phase(session.language, "validate_session", "completed", 12)
         if usable_report(session.report_data, session.language):
@@ -106,9 +108,9 @@ async def stream_interview_report(
                 started_at=started_at,
             ):
                 yield event
-    except ServiceValidationError:
+    except (ServiceValidationError, ReportGenerationError):
         raise
-    except Exception:
+    except Exception as exc:
         logger.exception(
             "interview_report.failed",
             extra={
@@ -117,7 +119,7 @@ async def stream_interview_report(
                 "elapsed_ms": _elapsed_ms(started_at),
             },
         )
-        raise
+        raise _generation_error(language) from exc
 
 
 @asynccontextmanager
@@ -581,7 +583,7 @@ def _elapsed_ms(started_at: float) -> float:
 
 
 _REPORT_SYSTEM_PROMPT = """
-你是严谨、直接、以行动为导向的中文面试教练。报告目标不是打分，而是告诉用户下一次面试最该改哪几件事。
+你是严谨、直接、以行动为导向的中文面试教练。即使简历、岗位或回答是英文，也用中文撰写所有点评，保留专名和原文引用。报告目标不是打分，而是告诉用户下一次面试最该改哪几件事。
 请从面试官视角判断候选人是否像目标岗位需要的人，并基于原始回答证据给出可执行建议。
 请只返回 JSON，不要 Markdown。
 JSON 字段必须包含：

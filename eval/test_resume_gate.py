@@ -2,6 +2,7 @@
 
 import pytest
 import json
+from typing import Any
 
 from eval import resume_gate as gate
 
@@ -60,6 +61,11 @@ def test_wire(tmp_path, monkeypatch):
     assert len(result["cases"][0]["tool_sha256"]) == 64
     assert bodies[1]["messages"][-2]["tool_calls"][0]["id"] == bodies[1]["messages"][-1]["tool_call_id"]
     assert gate.CASES[0]["jd"] in bodies[0]["messages"][0]["content"]
+    for body, language in zip(bodies, ["Chinese"] * 2 + ["English"] * 3, strict=True):
+        prompt = body["messages"][0]["content"]
+        assert f"Reply in {language} throughout" in prompt
+        assert "preserve the language of the original passage" in prompt
+    assert "Acknowledge in English" in bodies[3]["messages"][-1]["content"]
 
 
 def test_fresh_retry(tmp_path, monkeypatch):
@@ -183,3 +189,29 @@ def test_key_alone_never_authorizes_live(monkeypatch, tmp_path):
     monkeypatch.delenv("RESUME_EVAL_OPT_IN")
     assert gate.main(["--live", "--out", str(tmp_path / "denied")]) == 1
     assert not bodies
+
+
+def test_chinese_conversation_english_resume(monkeypatch):
+    """Run the real edit loop with Chinese reasons and an approved English rewrite."""
+    import asyncio
+
+    case = {**gate.CASES[1], "id": "zh-cross", "approve": True,
+            "request": "请改写第一条英文要点，突出包大小的变化，保留数字和技术。",
+            "reason": "突出 React 代码拆分对包大小的影响。"}
+    row: dict[str, Any] = dict(checks={}, events=[], evidence=[])
+    prompts = []
+    original = gate.payload
+
+    def capture(model, context, options):
+        """Inspect the same system instruction on both sides of the confirmation."""
+        body = original(model, context, options)
+        prompts.append(context.system_prompt)
+        return body
+
+    monkeypatch.setattr(gate, "payload", capture)
+    asyncio.run(gate.run_case(case, None, row))
+    assert len(prompts) == 2
+    assert all("Reply in Chinese throughout" in prompt for prompt in prompts)
+    assert all("preserve the language of the original passage" in prompt for prompt in prompts)
+    assert row["checks"]["execution"] and row["checks"]["state"]
+    assert [item["text"] for item in row["after"][0]["highlights"]] == [case["mock"], case["other"]]

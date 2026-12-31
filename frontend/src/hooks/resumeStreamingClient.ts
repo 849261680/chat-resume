@@ -26,6 +26,7 @@ export interface ResumeStreamingRequest {
 }
 
 export interface ResumePendingConfirmation {
+  language?: string
   sessionId: string
   action: {
     call_id?: string
@@ -37,6 +38,7 @@ export interface ResumePendingConfirmation {
 }
 
 interface PendingConfirmationResponse {
+  conversation_locale?: string
   session_id?: string | null
   pending_action?: ResumePendingConfirmation['action'] | null
 }
@@ -176,7 +178,7 @@ export class ResumeStreamingClient {
     const body = await response.json().catch(() => null) as PendingConfirmationResponse | null
     const action = body?.pending_action
     if (!body?.session_id || !action?.call_id) return null
-    return { sessionId: body.session_id, action }
+    return { sessionId: body.session_id, action, language: body.conversation_locale }
   }
 
   // 明确停止服务端任务，避免将用户停止误当成刷新。

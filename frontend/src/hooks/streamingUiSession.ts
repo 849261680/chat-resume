@@ -29,6 +29,7 @@ export interface StreamingUiSessionOptions {
 export interface RestorePendingClient {
   restorePendingConfirmation(resumeId: number): Promise<{
     sessionId: string
+    language?: string
     action: {
       call_id?: string
       tool_name?: string
@@ -61,6 +62,7 @@ export interface PendingToolRecord {
 }
 
 export interface RestoredPendingConfirmation {
+  language?: string
   sessionId: string
   event: StreamEvent
 }
@@ -188,6 +190,7 @@ export class StreamingUiSession {
     this.locked = true
     return {
       sessionId: pending.sessionId,
+      language: pending.language,
       event: {
         type: 'tool_pending',
         callId: action.call_id,

@@ -86,6 +86,12 @@ class Model(BaseHTTPRequestHandler):
         retry = "Retry this tool in English" in str(messages[-1])
         if "Reply in English throughout" in prompt and (retry or not any(m["role"] == "tool" for m in messages)):
             inject_edit_tool(chunks, prompt, retry)
+        if "Reply in English throughout" in messages[0]["content"]:
+            if "The user rejected this edit" in str(messages[-1]):
+                chunks[0]["choices"][0]["delta"] = {"role": "assistant", "content": "The original is intact."}
+            elif messages[-1]["role"] == "user" and "OK" in str(messages[-1]["content"]):
+                chunks[0]["choices"][0]["delta"] = {"role": "assistant", "content": "Still in English."}
+                chunks[1]["choices"][0]["finish_reason"] = "stop"
         for chunk in chunks:
             self.wfile.write(("data: " + json.dumps({**base, **chunk}) + "\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")

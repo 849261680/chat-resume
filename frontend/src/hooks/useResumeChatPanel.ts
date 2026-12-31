@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
+import { conversationMessages } from './conversationMessages'
 import { useTranslations } from 'next-intl'
 
 import { chatHistoryApi } from '@/lib/api'
@@ -63,10 +64,10 @@ export function useResumeChatPanel({
   }, [])
 
   // 同一标签页刷新时只保留“已保存但未收到回复终帧”标记，不缓存简历或重发确认。
-  const markSavedEdit = useCallback((saved: boolean) => {
+  const markSavedEdit = useCallback((saved: boolean, language?: string) => {
     if (!interruptionKey) return
     try {
-      if (saved) sessionStorage.setItem(interruptionKey, '1')
+      if (saved) sessionStorage.setItem(interruptionKey, language || '1')
       else sessionStorage.removeItem(interruptionKey)
     } catch { /* 禁用浏览器存储时仍可正常使用当前页面。 */ }
   }, [interruptionKey])
@@ -74,7 +75,8 @@ export function useResumeChatPanel({
   useEffect(() => {
     if (!enabled || !interruptionKey) return
     try {
-      if (sessionStorage.getItem(interruptionKey)) setApiError(t('savedReplyInterrupted'))
+      const language = sessionStorage.getItem(interruptionKey)
+      if (language) setApiError(language === '1' ? t('savedReplyInterrupted') : conversationMessages(language).savedReplyInterrupted)
     } catch { /* 无存储权限时跳过恢复。 */ }
   }, [enabled, interruptionKey, t])
 

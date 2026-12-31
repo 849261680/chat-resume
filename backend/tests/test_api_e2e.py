@@ -3696,7 +3696,7 @@ class TestInterviewSessions:
 
         assert report_resp.status_code == 400
         assert report_resp.json()["detail"] == (
-            "Interview must be completed before generating report"
+            "请先完成面试，再生成报告。"
         )
 
     def test_list_interviews_returns_lightweight_summary(self):

@@ -75,3 +75,12 @@ RESUME_EVAL_OPT_IN=token-pass-only backend/.venv/bin/python -m eval.resume_gate 
 - 当前 Agent 通过 load_prompt 加载 YAML 指向的模板。每例另记渲染后系统提示哈希。调用生产 OpenAIAgentsStreamAdapter.build_sdk_agent 和 input_items，经已锁定的 Agents SDK Converter 转换严格工具定义和消息，禁用并行工具调用。模型固定，输出上限覆盖生产默认值。仅用现有测试流桥接非流式输出，未经过生产 SDK Runner 与 SSE。另有 frontend/e2e/resume 浏览器层，历史 7 请求验收覆盖过网页和持久化，本轮未重跑。
 
 本地检查工作流可使用 `uv tool run --from actionlint-py==1.7.12.25 actionlint .github/workflows/resume-eval.yml`。该检查不访问 GitHub 仓库配置，无法证明线上 Environment 的审批规则已经设置。
+
+## 会话语言回归
+
+网页把界面语言作为首次无法识别时的默认值。同一用户、同一简历的后续请求从最新一次简历 Agent session 的 `metadata_json.conversation_locale` 恢复中英文偏好。确认、拒绝、工具输出和回放都沿用原运行语言。正文默认保留被编辑段落的语言，用户可明确要求翻译。面试报告使用面试会话的语言。
+
+- `test_replay_real_outputs` 固定重放旧模型输出，仍应检出原有的英文拒绝错误。不要更新样本来消除失败。
+- `test_wire` 拦截全部五次请求，检查两次中文、三次英文的系统指令和拒绝后发给模型的英文工具结果。`test_chinese_conversation_english_resume` 以中文要求和理由确认英文改写，检查另一条经历不变。
+- 使用 `cd frontend && npm run e2e:resume` 运行隔离浏览器测试。新增场景在中文界面发送英文指令，刷新后拒绝提案，核对英文续写、简历未改、再发 OK 仍用英文。模型为本机模拟服务。
+- 真实复测继续使用上文的私有命令，保留完整三例和专用 Token Pass 限制。仅英文提案与拒绝续写历史共 6,058 tokens，需两次请求。完整验收正常五次，历史共 16,061 tokens，语言提示变更后用量可能增加。仍按单轮最多六次、约 45,000 tokens 预留。离线测试无法证明真实模型会遵守更新后的提示。

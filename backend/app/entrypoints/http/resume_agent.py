@@ -120,6 +120,7 @@ def build_pending_confirmation_response(
     payload = event.payload if event and isinstance(event.payload, dict) else {}
     return {
         "session_id": session.id,
+        "conversation_locale": (session.metadata_json or {}).get("conversation_locale"),
         "status": session.status,
         "pending_action": {
             "type": "tool_confirmation",

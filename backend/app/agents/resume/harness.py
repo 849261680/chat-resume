@@ -38,6 +38,7 @@ class ResumeAgentHarness:
         user_message: str,
         visible_modules: list[str],
         revision: int = 1,
+        conversation_locale: str = "zh",
     ) -> None:
         """用于创建一次新的简历优化 session 并记录首条用户消息。"""
         logger.debug(
@@ -54,6 +55,7 @@ class ResumeAgentHarness:
                 "visible_modules": visible_modules,
                 "agent_type": "resume",
                 "resume_revision": revision,
+                "conversation_locale": conversation_locale,
             },
         )
         self.session_store.update_status(session_id, "running")

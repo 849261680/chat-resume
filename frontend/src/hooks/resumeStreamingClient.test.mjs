@@ -90,6 +90,7 @@ test('streaming client calls the default browser fetch with a window receiver', 
       async json() {
         return {
           session_id: 'sess_1',
+          conversation_locale: 'en',
           pending_action: {
             call_id: 'call_1',
             tool_name: '优化要点',
@@ -109,6 +110,7 @@ test('streaming client calls the default browser fetch with a window receiver', 
     const pending = await client.restorePendingConfirmation(7)
 
     assert.equal(pending.sessionId, 'sess_1')
+    assert.equal(pending.language, 'en')
     assert.equal(calls.length, 1)
     assert.equal(calls[0].url, 'https://api.example.com/api/ai/chat/pending-confirmation?resume_id=7')
   } finally {

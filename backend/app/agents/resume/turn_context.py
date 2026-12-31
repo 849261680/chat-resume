@@ -19,6 +19,7 @@ from pi_agent_core import (
 )
 from pi_agent_core.types import Message
 
+from app.agents.resume.language import conversation_language, language_prompt
 from app.agents.resume.tool_execution import ResumeToolExecutionStage
 from app.runtime.contracts import AgentDefinition, RuntimeEventCallback
 from app.agents.resume.message_conversion import (
@@ -57,6 +58,8 @@ class ResumeTurnContextBuilder:
         stream_state: dict[str, Any],
     ) -> tuple[AgentContext, list[Message], AgentLoopConfig]:
         """用于生成一次 ReAct loop 的上下文、prompt 和配置。"""
+        if not context.get("locale"):
+            context["locale"] = conversation_language(user_message)
         context["declined_bullets"] = set()
         context["user_message"] = user_message
         context["conversation_history"] = conversation_history or []
@@ -67,14 +70,7 @@ class ResumeTurnContextBuilder:
         context["available_tool_names"] = self.tool_names_from_schemas(tools_schema)
         prompt_context = agent.prompt_context_builder(context)
         system_prompt = agent.prompt_spec.render(**prompt_context)
-        if context.get("locale") == "en":
-            system_prompt += (
-                "\nReply in English throughout this turn, even if prior messages or tool outputs are Chinese. "
-                "Use English for all user-facing tool arguments including ask_user question, options, context "
-                "and every edit reason. Keep names and quoted facts intact. Respect explicit requests for "
-                "other resume languages. When enough facts are known, propose the edit directly. "
-                "The edit card requests approval, so never use ask_user to confirm the same change first."
-            )
+        system_prompt += language_prompt(context["locale"])
         tools = self.build_tools(
             agent=agent,
             tools_schema=tools_schema,

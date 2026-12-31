@@ -137,6 +137,30 @@ class ResumeAgentSseStreamServiceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(stored[1].payload["content"], "已开始优化")
 
+    async def test_language_persists_across_runs_and_failure_replay(self):
+        """A new stream inherits language even when the UI or provided history changes."""
+        service = ResumeAgentStreamService(self.db)
+        store = AgentSessionStore(self.db)
+        for message, expected in [("Please improve my resume", "en"), ("OK", "en"),
+                                  ("请改用中文回复", "zh"), ("Please explain this decision", "en")]:
+            request = ResumeAgentStreamInput(
+                message=message, locale="zh", resume_id=self.resume.id, user_id=self.user.id,
+                request_id=None, chat_history=[{"role": "assistant", "content": "请用中文回答"}],
+            )
+            with patch("app.services.agent.resume_agent_stream_service.ResumeAgent",
+                       side_effect=RuntimeError("private provider error")):
+                events = [event async for event in service.stream_events(request)]
+            self.assertEqual(events[0]["conversation_locale"], expected)
+            self.assertEqual(store.conversation_locale(self.user.id, self.resume.id), expected)
+            self.assertIsNone(store.conversation_locale(self.user.id + 1, self.resume.id))
+            self.assertIsNone(store.conversation_locale(self.user.id, self.resume.id + 1))
+            replay = service.replay_stream_events(
+                session_id=events[0]["session_id"], user_id=self.user.id, after_sequence=0,
+            )
+            self.assertEqual(replay[-1]["error"], events[-1]["error"])
+            self.assertNotIn("private provider error", replay[-1]["error"])
+            self.assertEqual("temporarily unavailable" in replay[-1]["error"], expected == "en")
+
     def test_replay_stream_events_returns_payloads_after_cursor(self):
         """用于验证服务可按cursor回放公开stream事件。"""
         store = AgentSessionStore(self.db)

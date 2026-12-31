@@ -12,6 +12,7 @@ test('streaming UI session restores pending confirmation as a tool event', async
       calls.push(resumeId)
       return {
         sessionId: 'session_123456',
+        language: 'en',
         action: {
           call_id: 'call_1',
           tool_name: 'Update bullet',
@@ -30,6 +31,7 @@ test('streaming UI session restores pending confirmation as a tool event', async
   assert.equal(session.isStreamingLocked(), true)
   assert.deepEqual(restored, {
     sessionId: 'session_123456',
+    language: 'en',
     event: {
       type: 'tool_pending',
       callId: 'call_1',

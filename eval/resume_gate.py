@@ -143,6 +143,8 @@ def grade(case, before, resume, events, evidence):
                   reply=bool(reply), no_error=not any(e.get("error") for e in events))
     if case["id"].startswith("en-"):
         checks["language"] = bool(re.search("[A-Za-z]", reply)) and not re.search(r"[\u4e00-\u9fff]", reply)
+    else:
+        checks["language"] = bool(re.search("[一-鿿]", reply))
     if not edit:
         checks["no_claim"] = not claims_edit(reply)
         checks.update(unchanged=before == resume, no_events=not events,

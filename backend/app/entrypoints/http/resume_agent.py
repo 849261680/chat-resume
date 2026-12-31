@@ -118,9 +118,10 @@ def build_pending_confirmation_response(
         }
     event = store.get_latest_event(session.id, event_type="tool_call_previewed")
     payload = event.payload if event and isinstance(event.payload, dict) else {}
+    language = (session.metadata_json or {}).get("conversation_locale")
     return {
         "session_id": session.id,
-        "conversation_locale": (session.metadata_json or {}).get("conversation_locale"),
+        **({"conversation_locale": language} if language in ("en", "zh") else {}),
         "status": session.status,
         "pending_action": {
             "type": "tool_confirmation",

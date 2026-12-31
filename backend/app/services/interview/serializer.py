@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from app.models import InterviewSession, InterviewTurn
+from .report_contract import is_placeholder, usable_report
 
 
 def _normalize_string_list(value: Any) -> list[str]:
@@ -20,7 +21,7 @@ def _normalize_string_list(value: Any) -> list[str]:
 
 def serialize_turn_evaluation(evaluation: Any) -> Optional[dict[str, Any]]:
     """用于把 turn evaluation 统一转成结构化字典。"""
-    if evaluation is None:
+    if evaluation is None or is_placeholder(evaluation):
         return None
     if isinstance(evaluation, str):
         text = evaluation.strip()
@@ -77,7 +78,7 @@ def serialize_session(session: InterviewSession) -> dict[str, Any]:
         "current_round_index": session.current_round_index,
         "current_turn_index": session.current_turn_index,
         "plan": session.plan_json,
-        "report_data": session.report_data,
+        "report_data": session.report_data if usable_report(session.report_data, session.language) else None,
         "started_at": session.started_at.isoformat() if session.started_at else None,
         "ended_at": session.ended_at.isoformat() if session.ended_at else None,
         "turns": [serialize_turn(turn) for turn in turns],
@@ -105,5 +106,5 @@ def serialize_session_summary(
         "started_at": session.started_at.isoformat() if session.started_at else None,
         "ended_at": session.ended_at.isoformat() if session.ended_at else None,
         "answered_turn_count": answered_turn_count,
-        "has_report": bool(session.report_data),
+        "has_report": usable_report(session.report_data, session.language),
     }

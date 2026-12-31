@@ -16,6 +16,9 @@ from sqlalchemy.orm import Session
 
 from app.models import InterviewSession, InterviewTurn
 from app.services.errors import ServiceError, ServiceValidationError
+from app.services.interview.report_contract import (
+    ReportGenerationError, is_english, is_placeholder, usable_report,
+)
 from app.services.interview.session_service import get_session_for_user
 from app.services.llm import ChatService
 
@@ -70,8 +73,8 @@ async def stream_interview_report(
         extra={"session_id": session_id, "user_id": user_id},
     )
     try:
-        yield _report_phase("validate_session", "校验面试状态", "running", 5)
         session = get_session_for_user(db, session_id, user_id)
+        yield _report_phase(session.language, "validate_session", "running", 5)
         if session.status != "completed":
             logger.warning(
                 "interview_report.invalid_status",
@@ -84,14 +87,14 @@ async def stream_interview_report(
             raise ServiceValidationError(
                 "Interview must be completed before generating report"
             )
-        yield _report_phase("validate_session", "校验面试状态", "completed", 12)
-        if session.report_data:
+        yield _report_phase(session.language, "validate_session", "completed", 12)
+        if usable_report(session.report_data, session.language):
             yield _cached_report_event(session, session_id, user_id)
             return
 
         async with _report_lock(session_id):
             db.refresh(session)
-            if session.report_data:
+            if usable_report(session.report_data, session.language):
                 yield _cached_report_event(session, session_id, user_id)
                 return
 
@@ -121,7 +124,8 @@ async def stream_interview_report(
 async def _report_lock(session_id: int) -> AsyncIterator[None]:
     """异步等待单个面试会话的跨线程报告生成锁。"""
     lock = _thread_report_lock(session_id)
-    await asyncio.to_thread(lock.acquire)
+    while not lock.acquire(blocking=False):
+        await asyncio.sleep(0.05)
     try:
         yield
     finally:
@@ -147,7 +151,7 @@ async def _stream_new_report_generation(
     started_at: float,
 ) -> AsyncIterator[InterviewReportProgressEvent]:
     """生成新的面试报告并逐步产出进度事件。"""
-    yield _report_phase("load_turns", "读取面试回答", "running", 18)
+    yield _report_phase(session.language, "load_turns", "running", 18)
     turns = _answered_turns(db, session_id)
     logger.info(
         "interview_report.turns_loaded",
@@ -157,7 +161,7 @@ async def _stream_new_report_generation(
             "turn_count": len(turns),
         },
     )
-    yield _report_phase("load_turns", "读取面试回答", "completed", 28)
+    yield _report_phase(session.language, "load_turns", "completed", 28)
     if not turns:
         logger.info(
             "interview_report.skipped",
@@ -169,22 +173,23 @@ async def _stream_new_report_generation(
             },
         )
         yield _report_phase(
+            session.language,
             "done",
-            "没有可复盘回答",
             "skipped",
             100,
+            label="No answers to review" if is_english(session.language) else "没有可复盘回答",
             result=InterviewReportResult(session=session, generated=False),
         )
         return
 
-    yield _report_phase("request_llm", "调用 AI 生成报告", "running", 36)
+    yield _report_phase(session.language, "request_llm", "running", 36)
     response = await _request_report_response(session, turns)
-    yield _report_phase("request_llm", "调用 AI 生成报告", "completed", 68)
+    yield _report_phase(session.language, "request_llm", "completed", 68)
 
-    yield _report_phase("parse_report", "解析报告结构", "running", 74)
-    report = _parse_report_response(response, turns)
+    yield _report_phase(session.language, "parse_report", "running", 74)
+    report = _parse_report_response(response, session.language)
     public_report = _public_report(report)
-    turn_evaluation_count = _apply_turn_evaluations(turns, report)
+    turn_evaluation_count = len(report.get("turn_evaluations", []))
     logger.info(
         "interview_report.parsed",
         extra={
@@ -195,9 +200,10 @@ async def _stream_new_report_generation(
             "turn_evaluation_count": turn_evaluation_count,
         },
     )
-    yield _report_phase("parse_report", "解析报告结构", "completed", 84)
+    yield _report_phase(session.language, "parse_report", "completed", 84)
 
-    yield _report_phase("save_report", "保存报告结果", "running", 90)
+    yield _report_phase(session.language, "save_report", "running", 90)
+    turn_evaluation_count = _apply_turn_evaluations(turns, report)
     session.report_data = public_report
     db.commit()
     db.refresh(session)
@@ -210,12 +216,13 @@ async def _stream_new_report_generation(
             "elapsed_ms": _elapsed_ms(started_at),
         },
     )
-    yield _report_phase("save_report", "保存报告结果", "completed", 100)
+    yield _report_phase(session.language, "save_report", "completed", 100)
     yield _report_phase(
+        session.language,
         "done",
-        "报告已生成",
         "completed",
         100,
+        label="Report generated" if is_english(session.language) else "报告已生成",
         result=InterviewReportResult(session=session, generated=True),
     )
 
@@ -229,27 +236,38 @@ def _cached_report_event(
         extra={"session_id": session_id, "user_id": user_id},
     )
     return _report_phase(
+        session.language,
         "done",
-        "报告已存在",
         "completed",
         100,
+        label="Report already available" if is_english(session.language) else "报告已存在",
         result=InterviewReportResult(session=session, generated=True),
     )
 
 
+_PHASE_LABELS = {
+    "validate_session": ("校验面试状态", "Check interview status"),
+    "load_turns": ("读取面试回答", "Read answers"),
+    "request_llm": ("调用 AI 生成报告", "Generate report"),
+    "parse_report": ("解析报告结构", "Validate report"),
+    "save_report": ("保存报告结果", "Save report"),
+}
+
+
 def _report_phase(
+    language: str,
     phase: str,
-    label: str,
     status: str,
     progress: int,
     *,
+    label: str | None = None,
     result: InterviewReportResult | None = None,
 ) -> InterviewReportProgressEvent:
     """构造报告生成阶段事件。"""
     return InterviewReportProgressEvent(
         event_type="done" if result is not None else "phase",
         phase=phase,
-        label=label,
+        label=label or _PHASE_LABELS[phase][1 if is_english(language) else 0],
         status=status,
         progress=progress,
         result=result,
@@ -294,12 +312,12 @@ async def _request_report_response(
                 ],
                 temperature=0.2,
                 max_tokens=4500,
-                system_prompt=_REPORT_SYSTEM_PROMPT,
+                system_prompt=_EN_REPORT_PROMPT if is_english(session.language) else _REPORT_SYSTEM_PROMPT,
             )
     except Exception as exc:
-        raise ServiceError(f"Interview report generation failed: {exc}") from exc
+        raise _generation_error(session.language) from exc
 
-    response_chars = _response_content_length(response)
+    response_chars = len(_response_content(response))
     logger.info(
         "interview_report.llm.completed",
         extra={
@@ -335,51 +353,54 @@ def _report_prompt_payload(
     }
 
 
-def _parse_report_response(
-    response: dict[str, Any], turns: list[InterviewTurn]
-) -> dict[str, Any]:
-    """从 OpenRouter 响应中解析结构化报告 JSON。"""
-    content = (
-        response.get("choices", [{}])[0]
-        .get("message", {})
-        .get("content", "")
+def _generation_error(language: str) -> ReportGenerationError:
+    """只向客户端返回可重试提示，不暴露模型原文或供应商错误。"""
+    return ReportGenerationError(
+        "Report generation failed. No assessment was made. Please retry."
+        if is_english(language) else "报告生成失败，尚未评估，请重试。"
     )
-    if not isinstance(content, str) or not content.strip():
-        raise ServiceError("Interview report generation returned empty content")
 
+
+def _parse_report_response(response: dict[str, Any], language: str) -> dict[str, Any]:
+    """拒绝异常结束、截断和缺失评估内容的响应。"""
+    choice = _first_choice(response)
+    content = _response_content(response)
+    if choice.get("finish_reason", "stop") != "stop" or choice.get("error") or not content.strip():
+        raise _generation_error(language)
     try:
         parsed = json.loads(_extract_json_object(content))
     except json.JSONDecodeError as exc:
-        logger.warning(
-            "interview_report.invalid_json",
-            extra={
-                "response_chars": len(content),
-                "json_error": str(exc),
-            },
-        )
-        return _fallback_report_from_text(content, turns)
-    if not isinstance(parsed, dict):
-        raise ServiceError("Interview report generation returned non-object JSON")
+        logger.warning("interview_report.invalid_json", extra={"response_chars": len(content)})
+        raise _generation_error(language) from exc
+    if not isinstance(parsed, dict) or not usable_report(parsed, language, cached=False):
+        raise _generation_error(language)
+    for key in ("dimensions", "turn_evaluations"):
+        items = parsed.get(key, [])
+        if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+            raise _generation_error(language)
+    for dimension in parsed.get("dimensions", []):
+        score = dimension.get("score")
+        if score is not None and (type(score) is not int or not 1 <= score <= 5):
+            raise _generation_error(language)
     return parsed
 
 
 def _extract_json_object(content: str) -> str:
-    """提取模型回复中的首个 JSON 对象文本。"""
+    """只剥离代码围栏，禁止从截断的外层对象提取局部 JSON。"""
     stripped = content.strip()
     if stripped.startswith("```"):
         stripped = stripped.strip("`")
         stripped = stripped.removeprefix("json").strip()
-    start = stripped.find("{")
-    end = stripped.rfind("}")
-    if start < 0 or end <= start:
-        return stripped
-    return stripped[start : end + 1]
+    return stripped
 
 
 def _apply_turn_evaluations(
     turns: list[InterviewTurn], report: dict[str, Any]
 ) -> int:
     """把报告中的逐题点评写回对应 turn。"""
+    for turn in turns:
+        if is_placeholder(turn.evaluation):
+            turn.evaluation = None
     by_index = {turn.turn_index: turn for turn in turns}
     applied_count = 0
     for item in _list_of_dicts(report.get("turn_evaluations")):
@@ -420,7 +441,7 @@ def _learning_plan(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return empty
     priorities = [
-        {"topic": _as_text(item.get("topic")), "level": _as_text(item.get("level")) or "中"}
+        {"topic": _as_text(item.get("topic")), "level": _as_text(item.get("level"))}
         for item in _list_of_dicts(value.get("learning_priorities"))
         if _as_text(item.get("topic"))
     ]
@@ -512,9 +533,7 @@ def _answer_rewrites(value: Any) -> list[dict[str, Any]]:
 
 def _bounded_score(value: Any) -> int:
     """标准化 1 到 5 分的维度评分。"""
-    if not isinstance(value, int):
-        return 0
-    return max(1, min(value, 5))
+    return value if type(value) is int and 1 <= value <= 5 else 0
 
 
 def _turn_index(value: Any) -> int | None:
@@ -541,122 +560,19 @@ def _as_text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _fallback_report_from_text(
-    content: str, turns: list[InterviewTurn]
-) -> dict[str, Any]:
-    """在模型返回非严格 JSON 时生成可展示的保守报告。"""
-    summary = _fallback_summary(content)
-    if len(summary) > 600:
-        summary = f"{summary[:600]}..."
-    if not summary:
-        summary = "报告模型返回了非结构化内容，本次已保留面试记录用于后续复盘。"
-
-    turn_evaluations = [
-        {
-            "turn_index": turn.turn_index,
-            "summary": "已记录本轮问答，但模型返回的逐题点评格式不完整。",
-            "gaps": ["需要重新生成报告以获得完整逐题点评"],
-            "evidence": [],
-            "advice": "补充量化结果、关键决策和个人贡献后再复盘。",
-        }
-        for turn in turns
-    ]
-
-    return {
-        "summary": summary,
-        "candidate_verdict": {
-            "level": "risky",
-            "label": "需要重新复盘",
-            "reason": "模型没有返回可验证的结构化评估，当前只能基于已保存问答给出保守建议。",
-        },
-        "job_match": {
-            "target_title": "",
-            "target_company": "",
-            "required_capabilities": [],
-            "covered_capabilities": [],
-            "missing_capabilities": ["结构化面试证据不足"],
-            "interviewer_concerns": [
-                "本次报告缺少完整维度分析，暂时无法可靠判断岗位匹配度。"
-            ],
-            "likely_followups": [
-                "请重新生成报告后，再针对最弱回答准备追问。"
-            ],
-        },
-        "strengths": [
-            f"已完成 {len(turns)} 轮可复盘问答",
-            "面试问题和回答已经保存",
-            "候选人完成了本次面试流程",
-        ],
-        "weaknesses": [
-            "本次模型返回的结构化格式不完整，详细维度需要重新生成",
-        ],
-        "interviewer_risks": [
-            "面试官视角的核心风险尚未被可靠解析，需要重新生成结构化报告。",
-        ],
-        "next_training_plan": [
-            "重新生成报告以获取完整结构化评估",
-            "按 STAR 结构整理核心项目回答",
-            "为每个项目补充量化结果和业务影响",
-        ],
-        "resume_feedback": [
-            "将面试中提到的项目职责、技术栈和量化成果同步回简历。",
-        ],
-        "answer_rewrites": [
-            {
-                "turn_index": turns[0].turn_index if turns else None,
-                "original_problem": "当前模型未能生成可靠示范回答。",
-                "recommended_answer": "请先用 STAR 结构重写最核心项目：背景、你的职责、关键动作、量化结果。",
-                "why_better": "该结构能先补足面试官最关心的职责边界和结果证据。",
-            }
-        ],
-        "dimensions": [
-            {
-                "title": "报告完整性",
-                "score": 1,
-                "assessment": "需要重新生成",
-                "evidence": "模型返回内容不是严格 JSON，系统已生成保守降级报告。",
-                "advice": "重新点击生成报告，或减少单次面试内容后再生成。",
-            }
-        ],
-        "learning_plan": {
-            "learning_priorities": [
-                {"topic": "面试结构化表达", "level": "高"},
-                {"topic": "STAR法则训练", "level": "高"},
-            ],
-            "improvement_roadmap": [
-                {
-                    "phase": "立即行动",
-                    "timeframe": "1-2周",
-                    "items": ["重新生成完整报告获取个性化学习建议", "整理本次面试中每道题的回答要点"],
-                },
-            ],
-        },
-        "turn_evaluations": turn_evaluations,
-    }
+def _first_choice(response: dict[str, Any]) -> dict[str, Any]:
+    """安全读取第一条模型结果。"""
+    choices = response.get("choices") if isinstance(response, dict) else None
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        return choices[0]
+    return {}
 
 
-def _fallback_summary(content: str) -> str:
-    """把非结构化模型输出转成可给用户看的报告摘要。"""
-    compact = " ".join(content.split())
-    if _looks_like_json_payload(compact):
-        return "报告模型返回了格式不完整的结构化内容，本次已保留面试记录用于后续复盘。"
-    return compact
-
-
-def _looks_like_json_payload(content: str) -> bool:
-    """判断文本是否像一段未成功解析的 JSON。"""
-    stripped = content.strip()
-    return stripped.startswith("{") and ":" in stripped
-
-
-def _response_content_length(response: dict[str, Any]) -> int:
-    """计算模型响应正文长度，不记录正文内容。"""
-    content = (
-        response.get("choices", [{}])[0]
-        .get("message", {})
-        .get("content", "")
-    )
-    return len(content) if isinstance(content, str) else 0
+def _response_content(response: dict[str, Any]) -> str:
+    """提取正文，异常信封统一按空响应处理。"""
+    message = _first_choice(response).get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return content if isinstance(content, str) else ""
 
 
 def _elapsed_ms(started_at: float) -> float:
@@ -678,7 +594,7 @@ JSON 字段必须包含：
 - next_training_plan: 至少 3 条训练建议
 - resume_feedback: 至少 1 条简历反馈
 - answer_rewrites: 数组，每项包含 turn_index/original_problem/recommended_answer/why_better。至少为最弱的 1 道题生成可直接复述的推荐回答
-- dimensions: 数组，每项包含 title/score/assessment/evidence/advice。维度建议覆盖岗位相关度、技术深度、项目表达清晰度、证据/量化结果、沟通结构
+- dimensions: 数组，每项包含 title/score（1 到 5 的整数）/assessment/evidence/advice。维度建议覆盖岗位相关度、技术深度、项目表达清晰度、证据/量化结果、沟通结构
 - turn_evaluations: 数组，每项包含 turn_index/summary/gaps/evidence/advice
 - interviewer_evaluation: 对象，包含：
   - overall: 3~5 句话的面试官总体评价，从面试官视角客观描述候选人整体表现
@@ -693,4 +609,25 @@ JSON 字段必须包含：
 所有判断必须基于输入中的 JD、问题和候选人回答。没有证据就写”未证明”，不要编造不存在的事实。
 建议要具体到下次怎么说、怎么练、简历怎么补，不要写泛泛鼓励。
 输出必须是一个紧凑 JSON 对象，不要代码块，不要解释文字，不要在字符串里使用未转义的双引号。
+""".strip()
+
+_EN_REPORT_PROMPT = """
+You are an interview coach. Write all feedback in English, even for non-English input.
+Use only the supplied JD, questions and answers. Say "not demonstrated" for missing
+evidence. Give concise, actionable advice. Return one compact JSON object only:
+- summary: one sentence
+- candidate_verdict: level (strong/borderline/risky), label, reason
+- job_match: target_title, target_company, required_capabilities, covered_capabilities,
+  missing_capabilities, interviewer_concerns, likely_followups
+- strengths (3+), weaknesses (1+), interviewer_risks (1+), next_training_plan (3+),
+  resume_feedback (1+): arrays of strings
+- answer_rewrites: for the weakest answer include turn_index, original_problem,
+  recommended_answer and why_better
+- dimensions: array of title, score (integer 1-5), assessment, evidence, advice
+- turn_evaluations: array of turn_index, summary, gaps[], evidence[], advice
+- interviewer_evaluation: overall (3-5 sentences), key_observations[] and
+  core_recommendations[] (at least four each)
+- learning_plan: learning_priorities (4+ objects with topic and level High/Medium/Low)
+  and improvement_roadmap (Immediate, Short term, Medium term, each with phase,
+  timeframe and items containing at least three specific actions).
 """.strip()

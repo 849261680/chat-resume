@@ -19,6 +19,7 @@ from app.services.errors import (
     ServicePermissionError,
     ServiceValidationError,
 )
+from app.services.interview.report_contract import ReportGenerationError
 from app.services.interview.report_service import (
     InterviewReportProgressEvent,
     generate_interview_report,
@@ -69,6 +70,8 @@ class InterviewMessageRecordRequest(BaseModel):
 
 def _raise_service_http_error(exc: ServiceError) -> NoReturn:
     """用于抛出服务HTTP错误。"""
+    if isinstance(exc, ReportGenerationError):
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     if isinstance(exc, ServicePermissionError):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)

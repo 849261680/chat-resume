@@ -3393,50 +3393,44 @@ class TestInterviewSessions:
         assert "interview_report.turns_loaded" in report_logs
         assert "interview_report.skipped" in report_logs
 
-    def test_report_generation_falls_back_when_llm_returns_invalid_json(
-        self, monkeypatch, caplog
-    ):
-        """用于验证reportgenerationfallsbackwhenllmreturnsinvalidjson。"""
+    @pytest.mark.parametrize("language", ["zh-CN", "en", "en-US"])
+    def test_report_failure_retry_and_cache(self, monkeypatch, language):
+        """截断、断流和旧降级数据不可成为成功缓存，真实 risky 结论可复用。"""
+        english = language.startswith("en")
+        summary = "Missing evidence" if english else "缺少证据"
+        report = {
+            "summary": summary,
+            "candidate_verdict": {"level": "risky", "label": summary, "reason": summary},
+            "strengths": [summary], "weaknesses": [summary],
+            "dimensions": [], "turn_evaluations": [],
+        }
+        content = json.dumps(report)
+        failures = [
+            ("length", content),
+            ("stop", content[:-3]),
+            ("stop", "{}"),
+            ("stop", json.dumps({**report, "summary": "中文" if english else "English"})),
+            ("stop", json.dumps({**report, "dimensions": [{"score": True}]})),
+            ("stop", json.dumps({**report, "candidate_verdict": {"level": "unknown"}})),
+            ("stop", None),
+        ]
+        replies = iter([*failures, ("stop", content)])
+        prompts = []
 
-        class FakeChatService:
-            def __init__(self, *args, **kwargs):
-                """用于处理init。"""
-                self.model = "fake-report-model"
+        async def completion(self, **kwargs):
+            """模拟供应商依次返回各类失败及成功。"""
+            prompts.append(kwargs["system_prompt"])
+            reason, text = next(replies)
+            if text is None:
+                raise ConnectionError("private upstream details")
+            return {"choices": [{"finish_reason": reason, "message": {"content": text}}]}
 
-            async def __aenter__(self):
-                """用于处理aenter。"""
-                return self
-
-            async def __aexit__(self, _exc_type, _exc_val, _exc_tb):
-                """用于处理aexit。"""
-                return None
-
-            async def chat_completion(self, *args, **kwargs):
-                """用于处理chatcompletion。"""
-                return {
-                    "choices": [
-                        {
-                            "message": {
-                                "content": (
-                                    '{"summary":"候选人提到 "React" 项目，'
-                                    '但这个 JSON 的引号没有转义"}'
-                                )
-                            }
-                        }
-                    ]
-                }
-
-        monkeypatch.setattr(
-            "app.services.interview.report_service.ChatService",
-            FakeChatService,
-        )
-
+        monkeypatch.setattr("app.services.interview.report_service.ChatService.chat_completion", completion)
         create_resp = self.client.post(
             "/api/interviews/",
-            json={"resume_id": self.resume_id},
+            json={"resume_id": self.resume_id, "language": language},
             headers=self.headers,
         )
-        assert create_resp.status_code == 200, create_resp.text
         session_id = create_resp.json()["session"]["id"]
         self.client.post(
             f"/api/interviews/{session_id}/messages",
@@ -3454,32 +3448,42 @@ class TestInterviewSessions:
         )
         assert end_resp.status_code == 200, end_resp.text
 
-        with caplog.at_level("INFO", logger="app.services.interview.report_service"):
-            report_resp = self.client.post(
-                f"/api/interviews/{session_id}/report",
-                headers=self.headers,
-            )
+        path = f"/api/interviews/{session_id}"
+        failure = self.client.post(path + "/report", headers=self.headers)
+        assert failure.status_code == 502, failure.text
+        with _TestingSession() as db:
+            session = db.query(InterviewSession).filter_by(id=session_id).one()
+            assert session.report_data is None
+            assert session.turns[0].evaluation is None
+            session.report_data = {"summary": "旧降级", "candidate_verdict": {
+                "level": "risky", "label": "需要重新复盘",
+                "reason": "模型没有返回可验证的结构化评估，当前只能基于已保存问答给出保守建议。",
+            }}
+            session.turns[0].evaluation = {"summary": "已记录本轮问答，但模型返回的逐题点评格式不完整。"}
+            db.commit()
 
-        assert report_resp.status_code == 200, report_resp.text
-        body = report_resp.json()
-        report = body["session"]["report_data"]
-        assert body["next_action"] == "report"
-        assert report["summary"]
-        assert not report["summary"].lstrip().startswith("{")
-        assert "candidate_verdict" not in report["summary"]
-        assert report["candidate_verdict"]["level"] == "risky"
-        assert report["job_match"]["interviewer_concerns"]
-        assert report["interviewer_risks"]
-        assert report["answer_rewrites"][0]["recommended_answer"]
-        assert len(report["strengths"]) == 3
-        evaluation = body["session"]["turns"][0]["evaluation"]
-        if isinstance(evaluation, dict):
-            assert evaluation["summary"].startswith("已记录本轮问答")
-        else:
-            assert evaluation.startswith("已记录本轮问答")
-        report_logs = [record.message for record in caplog.records]
-        assert "interview_report.invalid_json" in report_logs
-        assert "interview_report.saved" in report_logs
+        for _ in failures[1:]:
+            events = _sse_events(self.client.post(path + "/report/stream", headers=self.headers))
+            assert [e["event_type"] for e in events if e.get("done")] == ["error"]
+            assert events[0]["label"] == ("Check interview status" if english else "校验面试状态")
+            assert events[-1]["message"] == failure.json()["detail"]
+            assert ("retry" if english else "重试") in events[-1]["message"]
+            assert "private" not in events[-1]["message"]
+            record = self.client.get(path, headers=self.headers).json()["session"]
+            assert record["report_data"] is None
+            assert record["current_turn"]["evaluation"] is None
+            assert record["turns"][0]["answer"] == "我做过 React 项目"
+            assert self.client.get("/api/interviews/", headers=self.headers).json()[0]["has_report"] is False
+
+        done = _sse_events(self.client.post(path + "/report/stream", headers=self.headers))[-1]
+        assert done["next_action"] == "report"
+        assert done["session"]["report_data"]["summary"] == summary
+        assert done["session"]["turns"][0]["evaluation"] is None
+        cached = self.client.post(path + "/report", headers=self.headers).json()["session"]
+        assert cached["report_data"] == done["session"]["report_data"]
+        assert cached["report_data"]["candidate_verdict"]["level"] == "risky"
+        assert len(prompts) == len(failures) + 1
+        assert ("English" if english else "中文") in prompts[0]
 
     def test_report_generation_returns_existing_report_without_llm(self, monkeypatch):
         """用于验证已有报告时重复生成不会再次调用 LLM。"""
@@ -3577,9 +3581,22 @@ class TestInterviewSessions:
 
     def test_report_generation_deduplicates_concurrent_requests(self, monkeypatch):
         """用于验证并发重复生成同一报告只调用一次 LLM。"""
+        from app.services.interview import report_service
+
         first_call_started = threading.Event()
         allow_first_call_to_finish = threading.Event()
+        second_waiting = threading.Event()
+        original_lock = report_service._thread_report_lock
         call_count = 0
+
+        def observe_lock(session_id):
+            """等第二个请求完成认证和缓存读取，确保真实争锁后再提交。"""
+            lock = original_lock(session_id)
+            if lock.locked():
+                second_waiting.set()
+            return lock
+
+        monkeypatch.setattr(report_service, "_thread_report_lock", observe_lock)
 
         class SlowChatService:
             def __init__(self, *args, **kwargs):
@@ -3651,6 +3668,7 @@ class TestInterviewSessions:
             first_future = executor.submit(post_report)
             assert first_call_started.wait(timeout=5)
             second_future = executor.submit(post_report)
+            assert second_waiting.wait(timeout=5)
             allow_first_call_to_finish.set()
             first_resp = first_future.result(timeout=10)
             second_resp = second_future.result(timeout=10)

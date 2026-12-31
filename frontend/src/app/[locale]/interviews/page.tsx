@@ -195,12 +195,6 @@ function getInterviewVisualState(status: string, t: ReturnType<typeof useTransla
   return { label: t('status.notStarted'), badgeBg: '#f9fafb', badgeColor: LIST_FAINT, kind: 'draft' as const }
 }
 
-// 用于给列表摘要生成稳定得分。
-function getInterviewScore(session: InterviewSessionSummary) {
-  if (session.status !== 'completed') return null
-  return Math.min(92, 58 + session.answered_turn_count * 3)
-}
-
 // 用于搜索过滤面试记录。
 function sessionMatchesQuery(session: InterviewSessionSummary, query: string) {
   const normalizedQuery = query.trim().toLowerCase()
@@ -268,9 +262,7 @@ function InterviewCard({
   t: ReturnType<typeof useTranslations>
 }) {
   const visual = getInterviewVisualState(session.status, t)
-  const score = getInterviewScore(session)
   const isCompleted = session.status === 'completed'
-  const scoreValue = `${score || 0}${t('center.scoreSuffix')}`
   const isGeneratingReport = generatingReportSessionId === session.id
   const isRetrying = retryingSessionId === session.id
   const hasReport = Boolean(session.has_report)
@@ -318,7 +310,10 @@ function InterviewCard({
         </div>
 
         <div className="grid gap-2 px-1 py-2">
-          <InterviewInfoRow label={t('center.interviewScoreLabel')} value={scoreValue} />
+          <InterviewInfoRow
+            label={t('session.reportTitle')}
+            value={hasReport ? t('report.ready') : isGeneratingReport ? t('session.generatingReport') : t('report.unassessed')}
+          />
           <InterviewInfoRow label={t('center.difficultyLabel')} value={formatInterviewDifficulty(session.difficulty, t)} />
           <InterviewInfoRow label={t('center.companyLabel')} value={session.target_company || '--'} />
           <InterviewInfoRow label={t('center.roleLabel')} value={session.target_title || '--'} />
@@ -597,16 +592,27 @@ function LiveInterviews() {
     setGeneratingReportSessionId(sessionId)
     setPageError(null)
     try {
-      const result = await resumeApi.generateInterviewReportStream(sessionId, () => {})
+      const result = await resumeApi.generateInterviewReportStream(sessionId, event => {
+        if (event.event_type === 'error' || (event.done && event.event_type !== 'done')) {
+          throw new Error(t('errors.reportFailed'))
+        }
+        if (event.next_action === 'report' && (!event.generated || event.status !== 'completed')) {
+          throw new Error(t('errors.reportFailed'))
+        }
+      })
       if (result.next_action === 'report_skipped') {
         setPageError(t('errors.reportSkipped'))
+        return
+      }
+      if (result.next_action !== 'report' || result.session.id !== sessionId || !result.session.report_data?.summary?.trim()) {
+        setPageError(t('errors.reportFailed'))
         return
       }
       setSessions((currentSessions) => currentSessions.map((session) => (
         session.id === sessionId ? { ...session, has_report: true } : session
       )))
-    } catch (error) {
-      setPageError(error instanceof Error ? error.message : t('errors.reportFailed'))
+    } catch {
+      setPageError(t('errors.reportFailed'))
     } finally {
       setGeneratingReportSessionId(null)
     }
@@ -949,7 +955,7 @@ function LiveInterviews() {
               </div>
 
               {pageError && (
-                <div className="mb-5 rounded-lg border px-4 py-3 text-sm" style={{ backgroundColor: '#fef2f2', borderColor: 'rgba(220,38,38,0.14)', color: '#dc2626' }}>
+                <div role="alert" className="mb-5 rounded-lg border px-4 py-3 text-sm" style={{ backgroundColor: '#fef2f2', borderColor: 'rgba(220,38,38,0.14)', color: '#dc2626' }}>
                   {pageError}
                 </div>
               )}

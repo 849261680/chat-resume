@@ -124,6 +124,24 @@ jobs:
       - name: Check resume upload, persistence, preview and PDF export
         run: bash e2e/resume/run.sh
 
+      - name: Verify both API restart journeys in Chromium
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/restart.json
+        run: |
+          bash e2e/resume/run.sh --restart-api --forbid-only --retries=0 --reporter=json
+          node <<'JS'
+          const assert = require('node:assert/strict')
+          const { stats, suites } = require(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE)
+          const specs = suites.flatMap(suite => suite.specs)
+          assert.equal(stats.expected, 2)
+          assert.equal(stats.skipped + stats.flaky + stats.unexpected, 0)
+          assert.equal(new Set(specs.map(spec => spec.title)).size, 2)
+          for (const spec of specs) {
+            assert.deepEqual(spec.tests.map(t => t.projectName), ['chromium'])
+            assert.deepEqual(spec.tests[0].results.map(r => r.status), ['passed'])
+          }
+          JS
+
       - name: Keep browser evidence on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

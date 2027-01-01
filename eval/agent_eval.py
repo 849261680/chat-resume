@@ -17,10 +17,12 @@ from cryptography.fernet import Fernet
 
 from eval import resume_gate as gate
 from eval.agent_cases import CRITICAL, HTTP, PROBES
+from eval.agent_splits import SPLITS
 from eval.agent_grades import interview, judge, parse, trace, verdict
 from app.services.interview.report_contract import ReportGenerationError
 
-INDEX = {c["id"]: c for c in PROBES}
+LEGACY = {c["id"]: c for c in PROBES}
+INDEX = {**LEGACY, **{c["id"]: c for cases in SPLITS.values() for c in cases}}
 RUN = {"parse": parse, "interview": interview, "jd": gate.run_case, "edit": gate.run_case}
 
 
@@ -145,7 +147,9 @@ async def run(args, report):
             continue
         for _ in range(count):
             await trial(INDEX[key], gateway, report, args)
-            if args.live and not report["rows"][-1]["passed"]:
+            last = report["rows"][-1]
+            # Only named benchmark partitions can finish after a valid negative Judge verdict.
+            if args.live and not last["passed"] and not (args.split and last["failure"] == "semantic"):
                 return
 
 
@@ -172,6 +176,8 @@ def references(dataset):
 
 async def calibrate(gateway, report, args):
     """Judge only blinded fixed examples. Never start agent trials during calibration."""
+    report["reference_sha256"] = hashlib.sha256(
+        (gate.ROOT / "eval/cases" / f"{args.references}.json").read_bytes()).hexdigest()
     report["calibration"] = []
     for key, sample, expected in references(args.references):
         row: dict = dict(id=key, expected=expected)
@@ -194,10 +200,25 @@ def summarize(report):
     return summary
 
 
+def metrics(report):
+    """Macro-average only complete equal-k synthetic partitions, never HTTP or calibration."""
+    if not report.get("split"):
+        return None
+    summary = list(report["summary"].values())
+    result: dict = dict(tasks=len(summary), k=next(iter(report["plan"].values())),
+                  pass_at_1=None, pass_power_k=None)
+    if any(r.get("failure") not in (None, "semantic") for r in report["rows"]):
+        return result
+    if all(v["pass_at_1"] is not None for v in summary):
+        result.update(pass_at_1=sum(v["pass_at_1"] for v in summary) / len(summary),
+                      pass_power_k=sum(v["all_pass"] for v in summary) / len(summary))
+    return result
+
+
 def validate_baseline(report, baseline):
     """Compare like-for-like plans, recomputing success from trial records."""
-    if report.get("judge_model") != baseline.get("judge_model"):
-        raise ValueError("different judge")
+    if any(report.get(k) != baseline.get(k) for k in ("judge_model", "model", "limits", "split")):
+        raise ValueError("different evaluation settings")
     fields = ("mode", "plan", "dataset", "grader", "judge")
     if any(report[k] != baseline.get(k) for k in fields) or baseline.get("error"):
         raise ValueError("incompatible")
@@ -210,6 +231,8 @@ def validate_baseline(report, baseline):
                 raise ValueError("mock")
         if not baseline["usage_complete"] or not baseline["requests"]:
             raise ValueError("missing usage")
+    if report.get("split") and any(r.get("failure") not in (None, "semantic") for r in baseline["rows"]):
+        raise ValueError("blocked baseline")
     old = summarize(baseline)
     if any(v["pass_at_1"] is None for v in old.values()):
         raise ValueError("incomplete")
@@ -219,6 +242,10 @@ def validate_baseline(report, baseline):
 def compare(report, baseline):
     """Compare candidate rates against observed baseline trials."""
     old = validate_baseline(report, baseline)
+    if report.get("split") and metrics(report)["pass_at_1"] is None:
+        return None
+    if any(v["pass_at_1"] is None for v in report["summary"].values()):
+        return None
     return {k: v["pass_at_1"] - old[k]["pass_at_1"] for k, v in report["summary"].items()}
 
 
@@ -228,7 +255,9 @@ def options(argv):
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--audit-key-file", type=Path)
-    parser.add_argument("--ids")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--ids")
+    selection.add_argument("--split", choices=SPLITS)
     parser.add_argument("--judge-model")
     parser.add_argument("--references", choices=("judge", "holdout", "claim_references"))
     for flag in ("live", "judge", "calibrate"):
@@ -251,20 +280,22 @@ def options(argv):
         parser.error("--references is calibration only")
     if args.calibrate:
         args.references = args.references or "judge"
-        if not args.judge or args.ids or args.baseline:
+        if not args.judge or args.ids or args.split or args.baseline:
             parser.error("calibration requires --judge and runs alone")
         args.plan = {}
         return args
     if args.baseline and args.out.resolve() == args.baseline.resolve():
         parser.error("choose a new output")
-    ids = args.ids.split(",") if args.ids is not None else [*HTTP, *INDEX]
+    ids = args.ids.split(",") if args.ids is not None else [*HTTP, *LEGACY]
+    if args.split:
+        ids = [case["id"] for case in SPLITS[args.split]]
     if len(ids) != len(set(ids)) or not set(ids) <= HTTP.keys() | INDEX.keys():
         parser.error("invalid case selection")
     if args.live and not set(ids).intersection(INDEX):
         parser.error("no model probes")
     if args.live and not args.judge and any(INDEX[k]["group"] != "parse" for k in set(ids) & INDEX.keys()):
         parser.error("live dialogue and reports require explicit --judge and --judge-model")
-    args.plan = {k: 1 if k in HTTP else max(args.trials, 3 if k in CRITICAL else 1) for k in ids}
+    args.plan = {k: 1 if k in HTTP else max(args.trials, 3 if k in CRITICAL or k not in LEGACY else 1) for k in ids}
     return args
 
 
@@ -291,11 +322,11 @@ def main(argv=None):
     """Write only allowlisted evidence to a fresh private report."""
     args = options(argv)
     start = time.monotonic()
-    digest = hashlib.sha256(json.dumps([PROBES, HTTP], sort_keys=True).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps([PROBES, HTTP, SPLITS], sort_keys=True).encode()).hexdigest()
     grader = hashlib.sha256()
-    for filename in ("resume_gate.py", "agent_eval.py", "agent_grades.py", "score.py"):
+    for filename in ("resume_gate.py", "agent_eval.py", "agent_grades.py", "score.py", "gate_gateway.py", "agent_splits.py"):
         grader.update((gate.ROOT / "eval" / filename).read_bytes())
-    report: dict = dict(mode="live" if args.live else "mock", model=gate.MODEL, dataset=digest, grader=grader.hexdigest(),
+    report: dict = dict(schema_version=2, split=args.split, mode="live" if args.live else "mock", model=gate.MODEL, dataset=digest, grader=grader.hexdigest(),
                   commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=gate.ROOT, text=True).strip(),
                   limits=dict(calls=args.calls, tokens=args.tokens, timeout=args.timeout),
                   references=args.references, judge=args.judge, judge_model=args.judge_model, plan=args.plan, rows=[], attempts=[], tokens=0, requests=0,
@@ -311,6 +342,7 @@ def main(argv=None):
         finally:
             logging.disable(previous)
         report["summary"] = summarize(report)
+        report["metrics"] = metrics(report)
         gate.summarize_usage(report)
         report["seconds"] = time.monotonic()-start
         json.dump(report, dest, indent=2)

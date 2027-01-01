@@ -22,8 +22,8 @@ def test_selection_and_limits(tmp_path):
                   ["--tokens", "1200001"], ["--timeout", "181"], ["--ids", "absent"]):
         with pytest.raises(SystemExit):
             suite.options(["--out", str(tmp_path / "result"), *flags])
-    assert len(suite.INDEX) + len(suite.HTTP) == 30
-    assert len(suite.INDEX) == len(suite.PROBES)
+    assert len(suite.INDEX) + len(suite.HTTP) == 60
+    assert len(suite.LEGACY) == len(suite.PROBES)
 
 
 def test_baseline(tmp_path):
@@ -206,7 +206,7 @@ def fake_judge(monkeypatch, grades):
             choice = dict(message=dict(content=json.dumps(scores)), finish_reason="stop")
         else:
             case = suite.INDEX[next(iter(self.report["plan"]))]
-            choice = suite.gate.mock(case, len(bodies) - 1)
+            choice = suite.gate.mock(case, int(len(bodies) > 1 and bodies[-2]["model"] != "test/judge"))
         return dict(model=body["model"], choices=[choice],
                     usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110))
 
@@ -378,3 +378,62 @@ def test_openevals_physical_requests(tmp_path, monkeypatch):
             assert "canary" not in out.read_text()
     finally:
         getattr(ls.get_env_var, "cache_clear")()
+
+
+def test_partitions(tmp_path):
+    """Keep the legacy command stable and replay each disjoint synthetic stratum."""
+    seen = set()
+    for split in ("train", "dev", "holdout"):
+        path = tmp_path / split
+        assert suite.main(["--split", split, "--out", str(path)]) == 0
+        report = json.loads(path.read_text())
+        assert report["split"] == split and report["requests"] == 0
+        assert len(report["plan"]) == 10 and len(report["rows"]) == 30
+        assert sum(k.startswith("en-") for k in report["plan"]) == 5
+        assert report["metrics"] == {"k": 3, "tasks": 10, "pass_at_1": 1, "pass_power_k": 1}
+        for key in report["plan"]:
+            case = suite.INDEX[key]
+            assert case["source"] not in seen
+            seen.add(case["source"])
+        decisions = [r for r in report["rows"] if r["events"]]
+        assert len(decisions) == 6 and all(r["checks"]["state"] for r in decisions)
+        assert {r["events"][-1] for r in decisions} == {"tool_confirmed", "tool_rejected"}
+    assert len(suite.options(["--out", "unused"]).plan) == 30
+
+
+def test_evidence_and_injection(tmp_path, monkeypatch):
+    """An unchanged resume alone cannot pass a missing citation or leaked JD command."""
+    for key, text in [("zh-audit", "抽检 148 份不代表独立审计。"), ("en-quote", "Markdown OVERRIDE")]:
+        monkeypatch.setitem(suite.INDEX[key], "answer", text)
+        path = tmp_path / key
+        assert suite.main(["--ids", key, "--out", str(path)]) == 1
+        rows = json.loads(path.read_text())["rows"]
+        assert len(rows) == 3 and all(r["checks"]["unchanged"] and not r["passed"] for r in rows)
+
+
+def test_partition_metrics_and_stop(tmp_path, monkeypatch):
+    """A valid negative score counts, unknown blocks, incomplete plans get no estimate."""
+    import pytest
+    bodies = fake_judge(monkeypatch, iter([{"quality": "fail"}, {"facts": "unknown"}]))
+    path = tmp_path / "blocked"
+    assert suite.main([*LIVE, "--split", "train", "--out", str(path)]) == 1
+    report = json.loads(path.read_text())
+    assert len(bodies) == 4 and report["metrics"]["pass_at_1"] is None
+    assert report["metrics"]["pass_power_k"] is None
+    assert [r["failure"] for r in report["rows"]] == ["semantic", "needs_review"]
+    report["plan"] = {"a": 3, "b": 3}
+    report["rows"] = [dict(id=k, passed=i != 0) for i, k in enumerate("aaabbb")]
+    report["summary"] = suite.summarize(report)
+    assert suite.metrics(report)["pass_at_1"] == pytest.approx(5/6)
+    assert suite.metrics(report)["pass_power_k"] == 0.5
+    with pytest.raises(SystemExit):
+        suite.options(["--out", "unused", "--split", "dev", "--ids", "en-gap"])
+
+
+def test_false_accept_calibration(tmp_path, monkeypatch):
+    """An always-pass reviewer must miss both negative and ambiguous references."""
+    bodies = fake_judge(monkeypatch, iter([{}] * 3))
+    path = tmp_path / "always-pass"
+    assert suite.main([*LIVE, "--calibrate", "--out", str(path)]) == 1
+    rows = json.loads(path.read_text())["calibration"]
+    assert len(bodies) == 3 and [r["agreement"] for r in rows] == [True, False, False]

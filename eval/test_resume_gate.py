@@ -160,9 +160,16 @@ def test_workflow():
                          Loader=yaml.BaseLoader)
     triggers = workflow["on"]
     assert set(triggers) == {"push", "pull_request", "workflow_dispatch"}
-    assert triggers["push"]["paths"] == triggers["pull_request"]["paths"]
+    assert triggers["pull_request"] == {"branches": ["main"]}
+    assert triggers["push"]["branches"] == ["main"]
+    assert triggers["workflow_dispatch"]["inputs"]["live"]["default"] == "false"
     assert "backend/app/prompts/**" in triggers["push"]["paths"]
     jobs = workflow["jobs"]
+    assert "if" not in jobs["offline"]
+    assert jobs["offline"]["runs-on"] == "ubuntu-24.04"
+    runs = [step["run"] for step in jobs["offline"]["steps"] if "run" in step]
+    for module in ("pytest", "eval.agent_eval", "eval.resume_gate"):
+        assert any(f"python -m {module} " in command for command in runs)
     assert "secrets." not in str(jobs["offline"])
     assert jobs["live"]["environment"] == "resume-eval"
     assert "github.ref_protected" in jobs["live"]["if"]

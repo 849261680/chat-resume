@@ -327,7 +327,7 @@ npm run e2e:resume
 - PDF 样本检查提取文字、开源贡献与普通项目分离、修改姓名后的数据库内容、重新进入编辑页的可见预览和下载 PDF 的文字。
 - 中文 TXT 样本检查无开源经历时不会凭空增加该模块。
 - 仅模拟模型 HTTP 响应，无需 API 密钥。测试不衡量真实模型的识别准确率或页面排版。
-- CI 在面向 main 的 PR、main 和 ci/** 分支推送时运行。失败时查看 `frontend/test-results/` 或 CI 的 `browser-failure` 附件。单独运行 `npm run e2e` 会跳过需要隔离服务的这组用例。
+- 面向 main 的 PR、main 和 `ci/**` 分支推送自动跑快速 CI。完整浏览器测试在 Actions → CI → Run workflow 选择候选分支运行，同时执行 PostgreSQL 空库迁移、全量后端测试、API 重启和故障恢复测试。失败时查看 `frontend/test-results/` 或 CI 的 `browser-failure` 附件。单独运行 `npm run e2e` 会跳过需要隔离服务的这组用例。
 
 ## 发布流程
 

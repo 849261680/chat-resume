@@ -12,7 +12,8 @@
 
 ## 合并前看什么
 
-- **自动检查**。每个到 main 的普通 PR 看 CI 两个作业和 Resume model evaluation 的 offline 实际步骤。包括 Chromium、FastAPI、SQLite、前后端测试及离线 Eval。PostgreSQL 只验证空库迁移；改动数据库并发语义须另在隔离 PostgreSQL 重放。固定分支 verify 作业不能代替 PR 检查。工作流失败会报红，是否强制由仓库保护决定。
+- **自动检查**。面向 main 的 PR 查看 CI 两个作业的后端核心单测、basedpyright、前端类型检查、模块测试、HTTP 客户端检查和构建。Resume model evaluation 的 offline 自动检查工作流权限、预算和密钥隔离。提交 PR 前仍须在开发环境按卡实测，保留同一候选 SHA 的证据。
+- **按需完整检查**。在 Actions → Run workflow 选择对应工作流和候选分支，核对运行 SHA。CI 执行全量后端测试、PostgreSQL 空库迁移、Chromium、上传与 PDF、API 重启和 PostgreSQL 故障恢复及并发决策检查。Resume model evaluation 保持 live 关闭可跑完整离线测试及两套模拟评测。固定分支 verify 作业不能代替 PR 检查。
 - **人工审查**。模型、提示词或工具选择变化需同候选 SHA 的已授权实模证据，检查模型、预算、案例、重复次数、工具、状态及 Judge 结果。见 [Agent Eval](../../../../docs/agent-eval.md)。受保护的 resume-eval 环境只允许已启用的受保护 main 手动请求 live，不能提前证明候选。合并前若无独立授权的候选结果，标 BLOCKED，不借合并触发验证。
 - **外部边界**。涉及真实登录、供应商或流式代理时，先确认专用低权限 QA 身份、合成数据、授权环境及费用边界，再验证相关真实路径。缺条件标 BLOCKED。发布后的 Production check 独立监控同 SHA 部署健康、公共接口及匿名 Chrome 路径，不计入本次业务实证。不得把模拟响应、匿名检查或旧 SHA 当作本次外部证据。
 

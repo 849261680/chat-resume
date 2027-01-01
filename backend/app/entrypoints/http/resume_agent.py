@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.agents.resume.language import notice
 from app.entrypoints.http.deps import get_current_user
 from app.infra.config import settings
 from app.infra.rate_limit import limit
@@ -111,6 +112,13 @@ def build_pending_confirmation_response(
         resume_id=resume_id,
     )
     if not session:
+        latest = store.latest_resume_session(user_id, resume_id)
+        if latest and latest.status == "failed" and latest.failed_reason == "recovery_timeout":
+            locale = (latest.metadata_json or {}).get("conversation_locale", "zh")
+            return {
+                "session_id": latest.id, "status": "failed", "pending_action": None,
+                "failure": {"code": "recovery_timeout", "message": notice("recovery_timeout", locale)},
+            }
         return {
             "session_id": None,
             "status": "idle",

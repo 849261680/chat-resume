@@ -124,6 +124,21 @@ jobs:
       - name: Check resume upload, persistence, preview and PDF export
         run: bash e2e/resume/run.sh
 
+      - name: Verify both API restart journeys in Chromium
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/restart.json
+        run: |
+          bash e2e/resume/run.sh --restart-api --forbid-only --retries=0 --reporter=json
+          node e2e/resume/check-report.cjs 2
+
+      - name: Verify PostgreSQL recovery and concurrent decisions
+        timeout-minutes: 6
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/recovery.json
+        run: |
+          bash e2e/resume/run.sh --fault-api --forbid-only --retries=0 --reporter=json
+          node e2e/resume/check-report.cjs 4
+
       - name: Keep browser evidence on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

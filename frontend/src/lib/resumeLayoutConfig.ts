@@ -334,30 +334,41 @@ export function isLayoutConfigDirty(resumeId: number): boolean {
   return localStorage.getItem(getLayoutConfigDirtyStorageKey(resumeId)) === '1'
 }
 
-/**
- * 将布局配置持久化到服务端，同时更新 localStorage 缓存
- * debounce 由调用方控制（edit/page.tsx 中 800ms）
- */
-// 用于保存布局配置to服务端。
+// 各简历只等待自己的上一次写入，避免旧请求最后落库。
+const layoutWrites = new Map<number, Promise<void>>()
+
+// 保存调用时的快照，防抖期间产生的新草稿只能由对应的请求确认。
 export async function saveLayoutConfigToServer(
   resumeId: number,
   config: ResumeLayoutConfig,
   options: { keepalive?: boolean } = {},
 ): Promise<void> {
-  // 同步更新本地缓存
   saveLayoutConfig(resumeId, config, { dirty: true })
+  const body = JSON.stringify(serializeLayoutConfig(config))
+  const key = getLayoutConfigStorageKey(resumeId)
+  const previous = layoutWrites.get(resumeId)
 
-  const response = await fetch(apiUrl(`/api/resumes/${resumeId}/layout`), {
-    method: 'PUT',
-    credentials: 'include',
-    keepalive: options.keepalive,
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(serializeLayoutConfig(config)),
-  })
-  if (response.ok) {
-    saveLayoutConfig(resumeId, config, { dirty: false })
+  // 排队期间已被替换的布局不再发送。网络失败时保留脏标记，下次打开编辑页会重试。
+  const write = async () => {
+    if (previous) await previous
+    if (localStorage.getItem(key) !== body) return
+    const response = await fetch(apiUrl(`/api/resumes/${resumeId}/layout`), {
+      method: 'PUT',
+      credentials: 'include',
+      keepalive: options.keepalive,
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    }).catch(() => null)
+    if (response?.ok && localStorage.getItem(key) === body) {
+      localStorage.setItem(getLayoutConfigDirtyStorageKey(resumeId), '0')
+    }
   }
-  // 不抛错误——布局配置保存失败不应中断用户操作
+
+  const task = write()
+  layoutWrites.set(resumeId, task)
+  try {
+    await task
+  } finally {
+    if (layoutWrites.get(resumeId) === task) layoutWrites.delete(resumeId)
+  }
 }

@@ -218,11 +218,97 @@ test('双窗口冲突后保留草稿，加载最新版并重新保存', async ({
   await checkPreview(second, 'Merged name')
 })
 
-test('保存请求在途时继续输入会基于成功返回的版本接续保存', async ({ page }) => {
-  test.setTimeout(90000)
+// 在编辑页打开个人信息，保留自动保存防抖窗口给后续操作。
+async function openPersonalInfo(page: Page) {
   const id = await upload(page, 'sample.pdf')
   await page.getByText('先跳过').click()
   await page.getByRole('button', { name: '个人', exact: true }).click()
+  return id
+}
+
+test('改名后立即返回仪表板会先保存最新正文', async ({ page }) => {
+  const id = await openPersonalInfo(page)
+  await page.getByPlaceholder('请输入您的姓名').fill('Taylor Example')
+  await page.getByTitle('返回仪表板').click()
+  await page.waitForURL('**/dashboard')
+  checkRecord(id, 'Taylor Example')
+})
+
+test('慢保存时立即导出 PDF 会等待最新正文写入', async ({ page }, info) => {
+  test.setTimeout(60000)
+  const id = await openPersonalInfo(page)
+  const path = '/api/resumes/' + id
+  const events: string[] = []
+  // 暂停写入直到点击导出，记录保存响应和导出请求的真实顺序。
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**' + path, async route => {
+    if (route.request().method() === 'PUT') await gate
+    await route.fallback()
+  })
+  page.on('response', r => {
+    if (r.request().method() === 'PUT' && r.url().endsWith(path) && r.ok()) events.push('saved')
+  })
+  page.on('request', r => {
+    if (r.method() === 'POST' && r.url().endsWith(path + '/export')) events.push('export')
+  })
+  const download = page.waitForEvent('download', { timeout: 30000 })
+  await page.getByPlaceholder('请输入您的姓名').fill('Taylor Example')
+  await page.getByRole('button', { name: '导出 PDF' }).click()
+  release()
+  const file = info.outputPath('latest.pdf')
+  await (await download).saveAs(file)
+  expect(events).toEqual(['saved', 'export'])
+  const pdf = inspect('pdf', file).replace(/\s/g, '')
+  expect(pdf).toContain('TaylorExample')
+  expect(pdf).not.toContain('AlexExample')
+})
+
+test('保存失败时阻止返回和导出并允许重试', async ({ page }, info) => {
+  test.setTimeout(60000)
+  const id = await openPersonalInfo(page)
+  const editor = page.url()
+  const path = '/api/resumes/' + id
+  const input = page.getByPlaceholder('请输入您的姓名')
+  const exportPDF = page.getByRole('button', { name: '导出 PDF' })
+  let offline = true
+  let exports = 0
+  // 只中断正文写入，确保导出和导航确实由编辑器阻止。
+  await page.route('**' + path, route => {
+    if (offline && route.request().method() === 'PUT') return route.abort('failed')
+    return route.fallback()
+  })
+  page.on('request', r => {
+    if (r.method() === 'POST' && r.url().endsWith(path + '/export')) exports++
+  })
+  await input.fill('Recovered Example')
+  for (const action of [page.getByTitle('返回仪表板'), exportPDF]) {
+    const failed = page.waitForEvent('requestfailed', r => r.method() === 'PUT' && r.url().endsWith(path))
+    await action.click()
+    await failed
+    await expect(page.getByRole('alert').filter({ hasText: '自动保存失败' })).toBeVisible()
+    await expect(page).toHaveURL(editor)
+    await expect(input).toHaveValue('Recovered Example')
+  }
+  checkRecord(id, sample.personal_info.name)
+  expect(exports).toBe(0)
+  offline = false
+  const recovered = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith(path) && r.ok())
+  await page.getByRole('button', { name: '重新保存' }).click()
+  await recovered
+  await expect(page.getByText(/自动保存失败/)).toHaveCount(0)
+  const download = page.waitForEvent('download', { timeout: 30000 })
+  await exportPDF.click()
+  const file = info.outputPath('recovered.pdf')
+  await (await download).saveAs(file)
+  expect(exports).toBe(1)
+  checkRecord(id, 'Recovered Example')
+  expect(inspect('pdf', file).replace(/\s/g, '')).toContain('RecoveredExample')
+})
+
+test('保存请求在途时继续输入会基于成功返回的版本接续保存', async ({ page }) => {
+  test.setTimeout(90000)
+  const id = await openPersonalInfo(page)
   const input = page.getByPlaceholder('请输入您的姓名')
   const path = '**/api/resumes/' + id
   const revisions: number[] = []

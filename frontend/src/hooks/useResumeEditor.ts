@@ -183,9 +183,17 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     }
   }, [isSmartFitting])
 
-  /**
-   * 导出当前简历为 PDF，并直接触发浏览器下载。
-   */
+  // 返回和导出都要等在途保存及后续输入落库。失败提示和冲突恢复由自动保存处理。
+  const ensureSaved = useCallback(async () => {
+    try {
+      await performAutoSave()
+      return !hasUnsavedChangesRef.current && resumeRef.current?.id === resume?.id
+    } catch {
+      return false
+    }
+  }, [performAutoSave, hasUnsavedChangesRef, resumeRef, resume?.id])
+
+  // 服务端从数据库读取正文，保存失败时不发起下载。
   const handleExportPDF = useCallback(async () => {
     if (!resume) {
       toast.error(t('editor.missing'))
@@ -193,9 +201,11 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     }
 
     if (exporting) return
-    const toastId = toast.loading(t('editor.exporting'))
+    let toastId: string | undefined
     try {
       setExporting(true)
+      if (!await ensureSaved()) return
+      toastId = toast.loading(t('editor.exporting'))
       await downloadResume(resume.id, layoutConfig, locale)
       toast.success(t('editor.exportSuccess'), { id: toastId })
     } catch (error) {
@@ -203,7 +213,7 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     } finally {
       setExporting(false)
     }
-  }, [layoutConfig, resume, t, locale, exporting])
+  }, [layoutConfig, resume, t, locale, exporting, ensureSaved])
 
   /**
    * 更新指定简历模块内容，并交给自动保存 Hook 处理脏数据状态。
@@ -316,6 +326,7 @@ export function useResumeEditor({ resumeId, isAuthenticated }: UseResumeEditorOp
     editorSections,
     fetchResume,
     performAutoSave,
+    ensureSaved,
     handleLayoutConfigChange,
     handleSmartFitHeaderClick,
     handleExportPDF,

@@ -1,4 +1,5 @@
 {
+  "git": { "deploymentEnabled": { "candidate/verify-skill": false } },
   "regions": ["hkg1"],
   "rewrites": [
     {

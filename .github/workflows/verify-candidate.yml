@@ -1,0 +1,31 @@
+name: Verify skill candidate
+on:
+  push:
+    branches: ['candidate/verify-skill']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: Install locked dependencies and Chromium
+        run: |
+          uv sync --project backend --python 3.11 --locked --extra dev >/dev/null 2>&1
+          cd frontend
+          npm ci --no-audit --no-fund >/dev/null 2>&1
+          node_modules/.bin/playwright install --with-deps --only-shell chromium >/dev/null 2>&1
+      - name: Verify offline contracts and browser workflows
+        run: backend/.venv/bin/python .agents/skills/verify/verify.py

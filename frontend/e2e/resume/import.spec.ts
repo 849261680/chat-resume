@@ -1,4 +1,5 @@
 // 贯穿上传、自动保存、重载和真实 PDF 下载的回归。
+import { writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { test, expect, type Page } from '@playwright/test'
 import { registerUser, uniqueEmail } from '../helpers'
@@ -393,3 +394,42 @@ test('面试历史从失效链接返回空列表', async ({ page }) => {
   await expect(page.getByText('暂无记录')).toBeVisible()
   expect(writes).toEqual([])
 })
+
+
+// 提前 EOF 后仍由真实 FastAPI 处理每次回放，只有终帧的发布时间由测试控制。
+for (const mode of ['late', 'missing', 'cancel']) {
+  test('游标回放 ' + mode, async ({ page }) => {
+    test.setTimeout(60000)
+    const id = await upload(page, 'sample.pdf')
+    await page.goto('/en/resume/' + id + '/edit')
+    const input = page.getByPlaceholder('Type a message...')
+    const calls: string[] = []
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname.endsWith('/stream-events')) calls.push('read')
+      if (!url.pathname.endsWith('/chat/stream') || request.method() !== 'POST') return
+      calls.push(request.headers()['last-event-id'] ? 'legacy' : 'start')
+    })
+    const first = page.waitForResponse(r => r.url().includes('/chat/stream-events?') ||
+      Boolean(r.request().headers()['last-event-id']))
+    await input.fill('QA delayed replay')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    const response = await first
+    expect(response.status()).toBe(200)
+    expect(['', '[]']).toContain(await response.text())
+    const cursor = new URL(response.url()).searchParams.get('cursor') || response.request().headers()['last-event-id']
+    expect(cursor).toMatch(/^[a-f0-9]+:\d+$/)
+    if (mode === 'late') writeFileSync(dir + '/' + cursor.split(':')[0], '')
+    if (mode === 'cancel') await page.getByRole('button', { name: 'Stop agent' }).click()
+    await expect(input).toBeEnabled({ timeout: 10000 })
+    const notice = page.getByText(/reply was interrupted/i)
+    if (mode === 'missing') await expect(notice).toBeVisible()
+    else await expect(notice).toHaveCount(0)
+    if (mode === 'late') {
+      await expect(page.getByTestId('resume-chat-messages')).toContainText('OrbitKit')
+      expect(calls.filter(c => c === 'read').length).toBeGreaterThan(1)
+    }
+    expect(calls.filter(c => c !== 'read')).toEqual(['start'])
+    expect(Number(inspect('quota', id))).toBe(1)
+  })
+}

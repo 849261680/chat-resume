@@ -125,6 +125,40 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({"choices": [{"message": message}], "usage": USAGE}).encode())
 
 
+def delay_terminal_frames():
+    """在 SSE 结束后等浏览器读到空回放，再由独立连接写入真实终帧。"""
+    from app.infra.database import SessionLocal
+    from app.services.agent.resume_agent_run import ResumeAgentRunOrchestrator
+    from app.state.store import AgentSessionStore
+
+    record = ResumeAgentRunOrchestrator._record_stream_event
+    writers = set()
+
+    async def release(session_id, event):
+        """仅在合成用例显式放行后写入，读接口本身不产生任何写入。"""
+        for _ in range(500):
+            if (ROOT / session_id).exists():
+                break
+            await asyncio.sleep(0.02)
+        else:
+            return
+        with SessionLocal() as db:
+            record(AgentSessionStore(db), session_id=session_id, event=event)
+
+    def intercept(store, *, session_id, event):
+        """模拟响应提前 EOF，其他会话仍走正常落库路径。"""
+        if event.get("done") and not event.get("error"):
+            first = store.get_latest_event(session_id, event_type="user_message")
+            if first and first.payload.get("content") == "QA delayed replay":
+                writer = asyncio.create_task(release(session_id, event))
+                writers.add(writer)
+                writer.add_done_callback(writers.discard)
+                return {"qa_eof": True}
+        return record(store, session_id=session_id, event=event)
+
+    ResumeAgentRunOrchestrator._record_stream_event = staticmethod(intercept)
+
+
 def serve():
     """生成独立的输入 PDF，并仅在本机启动测试服务。"""
     (ROOT / "plain.txt").write_text(PLAIN_TEXT, encoding="utf-8")
@@ -163,6 +197,7 @@ def serve():
                         raise RuntimeError("QA continuation interrupted")
 
         ResumeAgent.optimize_stream = continuation
+        delay_terminal_frames()
         format_event = resume_agent.format_sse_event
 
         drop_terminal = set()
@@ -176,6 +211,8 @@ def serve():
             if payload.get("error") and session in drop_terminal:
                 drop_terminal.remove(session)
                 return ": dropped terminal\n\n"
+            if payload.get("qa_eof"):
+                return ": disconnected\n\n"
             if payload.get("tool_pending"):
                 return ": buffered\n\n"
             return format_event(payload, event_id=event_id)

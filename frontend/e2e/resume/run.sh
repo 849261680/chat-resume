@@ -21,11 +21,22 @@ cleanup() {
   rm -rf "$RESUME_E2E_DIR"
 }
 trap cleanup EXIT
+if [[ ${1:-} == --restart-api ]]; then
+  python e2e/resume/restart.py check
+fi
 (cd ../backend && python -m alembic upgrade head)
-(cd ../backend && exec env PYTHONPATH=. python ../frontend/e2e/resume/fixture.py serve) &
-api=$!
 node_modules/.bin/next start --hostname 127.0.0.1 --port 13000 &
 web=$!
+# 重启场景由 Playwright 自己管理 API 子进程，只终止本用例启动的实例。
+if [[ ${1:-} == --restart-api ]]; then
+  shift
+  curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/zh/register" -o /dev/null
+  kill -0 "$web"
+  RESUME_RESTART_API=1 npm run e2e -- resume/restart.spec.ts "$@"
+  exit
+fi
+(cd ../backend && exec env PYTHONPATH=. python ../frontend/e2e/resume/fixture.py serve) &
+api=$!
 curl --retry 25 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/health
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/zh/register" -o /dev/null
 kill -0 "$api" "$web"

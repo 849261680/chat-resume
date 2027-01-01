@@ -37,6 +37,7 @@ from pi_agent_core.types import Message
 
 from app.agents.resume.message_conversion import convert_resume_messages_to_llm
 from app.infra.config import settings
+from app.runtime.resume_trace import operation, tool_fields
 from app.runtime.contracts import AgentDefinition
 from app.runtime.openai_agents_eval import current_openai_agents_trace_config
 from app.runtime.openai_agents_tools import (
@@ -192,13 +193,14 @@ class OpenAIAgentsStreamAdapter:
         handler = getattr(tool, "_sdk_handle_approval", None) if tool is not None else None
         if handler is None:
             return True, None
-        result = handler(interruption)
-        if inspect.isawaitable(result):
-            result = await result
-        if isinstance(result, tuple) and len(result) == 2:
-            approved, message = result
+        with operation("tool.decision") as data:
+            data.update(tool_fields(interruption.name, interruption.call_id))
+            result = handler(interruption)
+            if inspect.isawaitable(result):
+                result = await result
+            approved, message = result if isinstance(result, tuple) and len(result) == 2 else (result, None)
+            data["confirmed"] = bool(approved)
             return bool(approved), message if isinstance(message, str) else None
-        return bool(result), None
 
     @staticmethod
     def tool_for_approval(
@@ -277,6 +279,8 @@ class OpenAIAgentsStreamAdapter:
         """用于把当前 eval trace 配置写入 SDK RunConfig。"""
         trace_config = current_openai_agents_trace_config()
         if trace_config is None:
+            config.tracing_disabled = True
+            config.trace_include_sensitive_data = False
             return
         config.workflow_name = trace_config.workflow_name
         config.trace_id = trace_config.trace_id
@@ -293,12 +297,17 @@ class OpenAIAgentsStreamAdapter:
             params = compact_tool_arguments(
                 OpenAIAgentsStreamAdapter.parse_tool_arguments(raw_input)
             )
-            result = tool.execute(tool_context.tool_call_id, params)
-            if inspect.isawaitable(result):
-                result = await result
-            if result is None:
-                return ""
-            return OpenAIAgentsStreamAdapter.text_from_content(result.content)
+            with operation("tool.execute") as data:
+                data.update(tool_fields(tool.name, tool_context.tool_call_id))
+                result = tool.execute(tool_context.tool_call_id, params)
+                if inspect.isawaitable(result):
+                    result = await result
+                if result is None:
+                    return ""
+                details = getattr(result, "details", None)
+                if isinstance(details, dict) and details.get("success") is False:
+                    data["success"] = False
+                return OpenAIAgentsStreamAdapter.text_from_content(result.content)
         required = list(tool.parameters.required or [])
         return FunctionTool(
             name=str(tool.name),

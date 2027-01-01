@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.agents.resume.language import conversation_language, notice
 from app.agents.resume.harness import ResumeAgentHarness
 from app.infra.request_context import log_context
+from app.runtime.resume_trace import operation, tool_event
 from app.runtime.permissions import confirmation_manager
 from app.services.agent.resume_agent_persistence import ResumeAgentPersistence
 from app.services.domain import ResumeService
@@ -115,6 +116,13 @@ class ResumeAgentRunOrchestrator:
         store = AgentSessionStore(self.db, commit=False)
         session = store.get_session(session_id)
         self._ensure_resume_session_access(session, session_id=session_id, user_id=user_id)
+        with operation("session.resume", session_id) as data:
+            result = self._resume_authorized(store, session, session_id, user_id)
+            data["applied"] = result["applied"]
+            return result
+
+    def _resume_authorized(self, store: AgentSessionStore, session: Any, session_id: str, user_id: int):
+        """Restore an authorized checkpoint and commit its decision."""
         resume_id = self._resume_id_from_session(session, session_id=session_id)
 
         resume_service = ResumeService(self.db)
@@ -156,7 +164,8 @@ class ResumeAgentRunOrchestrator:
             from app.services.resume_progress import fingerprint
             if fingerprint(resume.content or {}) != fingerprint(original_resume):
                 resume.applied_digest = fingerprint(resume.content or {})
-        self.db.commit()
+        with operation("session.commit"):
+            self.db.commit()
 
         logger.info("Resume agent session resumed applied=%s", bool(result.get("applied")))
         return {
@@ -182,13 +191,14 @@ class ResumeAgentRunOrchestrator:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Session {session_id} 不存在",
             )
-        return [
-            self._replay_payload(session_id, event)
-            for event in store.list_stream_events(
-                session_id,
-                after_sequence=after_sequence,
-            )
-        ]
+        with operation("session.replay", session_id):
+            return [
+                self._replay_payload(session_id, event)
+                for event in store.list_stream_events(
+                    session_id,
+                    after_sequence=after_sequence,
+                )
+            ]
 
     @staticmethod
     def ensure_stream_supported(request: ResumeAgentStreamInput) -> None:
@@ -216,17 +226,18 @@ class ResumeAgentRunOrchestrator:
             client_request_id=request.client_request_id,
         ):
             try:
-                previous = AgentSessionStore(self.db).conversation_locale(request.user_id, request.resume_id)
-                message = "" if request.client_request_id == "ai_first_analysis" else request.message
-                request = replace(
-                    request, conversation_locale=conversation_language(message, previous, request.locale),
-                )
-                async for event in self._run_stream(
-                    request=request,
-                    session_id=session_id,
-                    confirmation_queue=confirmation_queue,
-                ):
-                    yield event
+                with operation("agent.run", session_id):
+                    previous = AgentSessionStore(self.db).conversation_locale(request.user_id, request.resume_id)
+                    message = "" if request.client_request_id == "ai_first_analysis" else request.message
+                    request = replace(
+                        request, conversation_locale=conversation_language(message, previous, request.locale),
+                    )
+                    async for event in self._run_stream(
+                        request=request,
+                        session_id=session_id,
+                        confirmation_queue=confirmation_queue,
+                    ):
+                        yield event
             except HTTPException as exc:
                 key = {403: "forbidden", 404: "missing", 409: "conflict"}.get(exc.status_code, "unavailable")
                 yield self._record_stream_failure(session_id, notice(key, request.reply_locale))
@@ -292,6 +303,7 @@ class ResumeAgentRunOrchestrator:
         ):
             if event.get("internal_only"):
                 continue
+            tool_event(event)
             confirmed |= bool(event.get("tool_confirmed"))
             latest_resume_content = self._latest_resume_content(
                 event,
@@ -393,7 +405,8 @@ class ResumeAgentRunOrchestrator:
         session = store.get_session(session_id)
         assert session is not None
         session.metadata_json = {**(session.metadata_json or {}), "resume_revision": revision}
-        self.db.commit()
+        with operation("resume.commit"):
+            self.db.commit()
 
     @staticmethod
     def _create_session(

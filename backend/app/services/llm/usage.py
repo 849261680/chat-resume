@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.infra.config import settings
 from app.models.ai_usage import AIUsage
+from app.runtime import resume_trace
 
 logger = logging.getLogger(__name__)
 
@@ -94,11 +95,12 @@ def _estimate(row: AIUsage) -> None:
     row.estimated_cost_usd = total / 1_000_000
 
 
-def _save(engine: Engine, row: AIUsage) -> None:
+def _save(engine: Engine, row: AIUsage) -> int:
     """独立事务提交，不回滚或提交业务会话。"""
-    with Session(engine) as db:
+    with Session(engine, expire_on_commit=False) as db:
         db.add(row)
         db.commit()
+        return row.id
 
 
 class Attempt:
@@ -106,9 +108,11 @@ class Attempt:
 
     def __init__(self, scope: Scope, provider: str, model: str, feature: str | None):
         """为每次发送（含重试）单独计时。"""
+        self.span = resume_trace.child("model.attempt")
         self.start = monotonic()
         self.engine = scope.engine
         self.saved = False
+        self.cancelled = False
         self.row = AIUsage(
             user_id=scope.user_id, request_id=scope.request_id, feature=feature or scope.feature,
             provider=provider.lower(), model=model, status="incomplete",
@@ -150,11 +154,26 @@ class Attempt:
             return
         self.saved = True
         self.row.latency_ms = int((monotonic() - self.start) * 1000)
+        status = "cancelled" if self.cancelled else self.row.status
+        data = self.span.span_data.data if self.span else {}
         try:
             _estimate(self.row)
-            await asyncio.to_thread(_save, self.engine, self.row)
+            cost = self.row.estimated_cost_usd
+            data.update(
+                usage_request_id=self.row.request_id, http_status=self.row.http_status,
+                duration_ms=self.row.latency_ms, input_tokens=self.row.input_tokens,
+                output_tokens=self.row.output_tokens, cached_tokens=self.row.cached_tokens,
+                cost_usd=str(cost) if cost is not None else None,
+            )
+            data["usage_id"] = await asyncio.to_thread(_save, self.engine, self.row)
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
         except Exception as exc:
+            data["ledger"] = "failed"
             logger.warning("ai_usage.write_failed type=%s", type(exc).__name__)
+        finally:
+            resume_trace.finish(self.span, status, None if status == "success" else "model_" + status)
 
 
 class UsageStream(httpx.AsyncByteStream):
@@ -176,7 +195,8 @@ class UsageStream(httpx.AsyncByteStream):
                 pending = pending[:65536]
                 yield chunk
             self._line(pending)
-        except BaseException:
+        except BaseException as exc:
+            self.attempt.cancelled = isinstance(exc, (asyncio.CancelledError, GeneratorExit))
             self.attempt.row.status = "failed"
             await self.aclose()
             raise
@@ -219,7 +239,8 @@ class ModelClient(httpx.AsyncClient):
         attempt = Attempt(scope, *self.labels)
         try:
             response = await self._send_model(request, **kwargs)
-        except BaseException:
+        except BaseException as exc:
+            attempt.cancelled = isinstance(exc, asyncio.CancelledError)
             attempt.row.status = "failed"
             await attempt.finish()
             raise

@@ -8,6 +8,7 @@ from typing import Any
 from app.agents.resume.language import notice
 from app.models.resume import Resume
 from app.runtime.permissions import ConfirmationSessionManager, confirmation_manager
+from app.runtime.resume_trace import operation, tool_fields
 from app.runtime.tool_confirmation import normalize_confirmation_feedback
 from app.state.models import AgentEvent
 from app.state.store import AgentSessionStore
@@ -111,6 +112,8 @@ class ResumeAgentSessionService:
                 "paused",
                 current_step=call_id,
             )
+            with operation("session.decision", session_id) as data:
+                data.update(tool_fields(None, call_id), confirmed=confirmed)
             return ConfirmToolResult(
                 ok=False,
                 resumable=True,

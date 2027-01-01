@@ -18,14 +18,39 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" || true
   done
+  if [[ -n "$pg" ]]; then docker stop "$pg" >/dev/null; fi
   rm -rf "$RESUME_E2E_DIR"
 }
+pg=''
+unset RESUME_FAULT_API
 trap cleanup EXIT
+if [[ ${1:-} == --fault-api ]]; then
+  shift
+  set -- --restart-api "$@"
+  export RESUME_FAULT_API=1
+  POSTGRES_PASSWORD=$(python -c 'import secrets; print(secrets.token_hex(20))')
+  export POSTGRES_PASSWORD
+  pg=$(docker run --rm -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:16-alpine)
+  port=$(docker port "$pg" 5432/tcp)
+  export DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$port/postgres"
+  timeout 30 bash -c 'until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres >/dev/null; do sleep 1; done' _ "$pg"
+fi
+if [[ ${1:-} == --restart-api ]]; then
+  python e2e/resume/restart.py check
+fi
 (cd ../backend && python -m alembic upgrade head)
-(cd ../backend && exec env PYTHONPATH=. python ../frontend/e2e/resume/fixture.py serve) &
-api=$!
 node_modules/.bin/next start --hostname 127.0.0.1 --port 13000 &
 web=$!
+# 重启场景由 Playwright 自己管理 API 子进程，只终止本用例启动的实例。
+if [[ ${1:-} == --restart-api ]]; then
+  shift
+  curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/zh/register" -o /dev/null
+  kill -0 "$web"
+  RESUME_RESTART_API=1 npm run e2e -- "resume/${RESUME_FAULT_API:+fault.}restart.spec.ts" "$@"
+  exit
+fi
+(cd ../backend && exec env PYTHONPATH=. python ../frontend/e2e/resume/fixture.py serve) &
+api=$!
 curl --retry 25 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/health
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/zh/register" -o /dev/null
 kill -0 "$api" "$web"

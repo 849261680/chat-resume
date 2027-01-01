@@ -54,6 +54,18 @@ class AgentSessionStore:
         """用于按 session_id 查询单条 Agent session。"""
         return self.db.query(AgentSession).filter(AgentSession.id == session_id).first()
 
+    def claim_step(self, session: AgentSession, call_id: str, expected: str, target: str) -> bool:
+        """原子取得当前工具步骤，状态和后续事件由同一个事务提交。"""
+        return self.db.query(AgentSession).filter(
+            AgentSession.id == session.id,
+            AgentSession.user_id == session.user_id,
+            AgentSession.status == expected,
+            AgentSession.current_step == call_id,
+        ).update({
+            "status": target,
+            "current_step": call_id if target == "paused" else None,
+        }, synchronize_session="fetch") == 1
+
     def update_status(
         self,
         session_id: str,
@@ -137,14 +149,18 @@ class AgentSessionStore:
             query = query.filter(AgentEvent.event_type == event_type)
         return query.order_by(AgentEvent.sequence.desc()).first()
 
-    def conversation_locale(self, user_id: int, resume_id: int) -> str | None:
-        """Read only the latest run for this user's resume, independent of late confirmations."""
-        row = self.db.query(AgentSession.metadata_json).filter(
+    def latest_resume_session(self, user_id: int, resume_id: int) -> AgentSession | None:
+        """按请求发起时间读取用户最近一次简历会话。"""
+        return self.db.query(AgentSession).filter(
             AgentSession.user_id == user_id,
             AgentSession.resume_id == resume_id,
             AgentSession.task_type == "resume_optimization",
         ).order_by(AgentSession.created_at.desc()).first()
-        locale = (row[0] or {}).get("conversation_locale") if row else None
+
+    def conversation_locale(self, user_id: int, resume_id: int) -> str | None:
+        """Read only the latest run for this user's resume, independent of late confirmations."""
+        latest = self.latest_resume_session(user_id, resume_id)
+        locale = (latest.metadata_json or {}).get("conversation_locale") if latest else None
         return locale if locale in ("en", "zh") else None
 
     def get_latest_waiting_confirmation_session(

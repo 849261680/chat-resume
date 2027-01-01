@@ -145,7 +145,14 @@ class ResumeAgentRunOrchestrator:
             allowed_sections=persistence.allowed_sections(resume_content),
         )
         if not result["success"]:
-            self.db.commit()
+            if result.get("timed_out"):
+                with operation("session.commit"):
+                    self.db.commit()
+                raise HTTPException(504, {"code": "recovery_timeout", "message": result["message"]})
+            if "tool_result" in result:
+                self.db.commit()
+            else:
+                self.db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=result["message"],

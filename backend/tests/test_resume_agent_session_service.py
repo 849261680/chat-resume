@@ -2,8 +2,10 @@
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -11,6 +13,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.agents.resume.agent import ResumeAgent
+from app.services.agent.resume_agent_stream_service import ResumeAgentStreamService
 from app.infra.database import Base  # noqa: E402
 from app.models import Resume, User  # noqa: E402
 from app.runtime.permissions import ConfirmationSessionManager  # noqa: E402
@@ -80,6 +84,50 @@ class ResumeAgentSessionServiceTests(unittest.IsolatedAsyncioTestCase):
                 "diff_summary": "改前 A 改后 B",
             },
         )
+
+    async def test_recovery_timeout_rolls_back_partial_write_and_rejects_retries(self):
+        """工具在写入后超时，回滚部分写入，只提交一次失败状态和回放事件。"""
+        self._create_waiting_session()
+        event = self.store.get_latest_event("session_1")
+        assert event is not None
+        event.payload = {**event.payload, "tool_call": {"function": {"name": "add_bullet"}}}
+        self.db.commit()
+        args = {"session_id": "session_1", "user_id": self.user.id}
+        original = (self.resume.title, self.resume.revision)
+        await self.service.confirm_tool(**args, call_id="call_1", confirmed=True)
+        runner = ResumeAgentStreamService(self.db)
+
+        def timeout(*_args):
+            """先实际发出 SQL，验证失败记录与工具写入的事务边界。"""
+            self.resume.title = "incomplete"
+            self.resume.revision += 1
+            self.db.flush()
+            raise TimeoutError("private tool detail")
+
+        with patch.object(ResumeAgent, "_run_tool", side_effect=timeout) as tool:
+            with patch.object(self.db, "commit", wraps=self.db.commit) as commit:
+                self._expect_resume_error(runner, args, 504)
+                self._expect_resume_error(runner, args, 409)
+                self.assertEqual(commit.call_count, 1)
+            tool.assert_called_once()
+
+        with self.SessionLocal() as reader:
+            resume = reader.query(Resume).one()
+            self.assertEqual((resume.title, resume.revision), original)
+            saved = AgentSessionStore(reader).get_session("session_1")
+            assert saved is not None
+            self.assertEqual((saved.status, saved.failed_reason, saved.current_step), ("failed", "recovery_timeout", None))
+            frames = ResumeAgentStreamService(reader).replay_stream_events(**args, after_sequence=0)
+            self.assertEqual(len(frames), 1)
+            self.assertTrue(frames[0]["done"])
+            self.assertIn("超时", frames[0]["error"])
+            self.assertNotIn("private tool detail", str(frames))
+
+    def _expect_resume_error(self, runner, args, status):
+        """恢复请求必须返回约定的错误码。"""
+        with self.assertRaises(HTTPException) as error:
+            runner.resume_session(**args)
+        self.assertEqual(error.exception.status_code, status)
 
     async def test_confirm_tool_dispatches_to_active_queue(self):
         """用于验证confirmtooldispatchestoactivequeue。"""

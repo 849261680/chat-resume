@@ -72,6 +72,7 @@ _MESSAGES = {
     "mismatch": ("最新确认事件与待执行工具不匹配", "This decision does not match the pending change."),
     "cancelled": ("已恢复 session：用户拒绝了该工具调用，未修改简历", "Session resumed. The change was rejected and your resume is unchanged."),
     "no_tool": ("待恢复事件缺少原始 tool_call，无法继续执行", "The original edit is missing. Please request a new edit."),
+    "recovery_timeout": ("应用修改超时，本次修改未保存。请重新提出修改要求。", "The edit timed out and was not saved. Please request a new edit."),
     "failed": ("恢复执行失败", "Could not apply the saved edit. Please try again."),
     "applied": ("已恢复 session 并完成工具执行", "Session resumed. The change was applied."),
     "duplicate": ("该工具确认已处理", "This decision has already been processed."),

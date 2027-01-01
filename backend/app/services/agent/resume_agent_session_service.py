@@ -96,12 +96,9 @@ class ResumeAgentSessionService:
                 notice("pending", locale)
             )
 
+        duplicate = ConfirmToolResult(ok=True, duplicate=True, message=notice("duplicate", locale))
         if session.status != "waiting_confirmation":
-            return ConfirmToolResult(
-                ok=True,
-                duplicate=True,
-                message=notice("duplicate", locale),
-            )
+            return duplicate
 
         if confirmed and session.resume_id is not None:
             revision = self.session_store.db.query(Resume.revision).filter(
@@ -111,32 +108,30 @@ class ResumeAgentSessionService:
                 raise ResumeAgentConfirmationConflict(notice("conflict", locale))
 
         queue = self.confirmation_sessions.get(session_id)
+        target = "paused" if queue is None else "running"
+        if not self.session_store.claim_step(session, call_id, "waiting_confirmation", target):
+            return duplicate
         if queue is None:
-            self.session_store.append_confirmation_event(
-                session_id=session_id,
-                call_id=call_id,
-                confirmed=confirmed,
-                tool_name=self._pending_tool_name(latest_pending),
-                active_stream=False,
-                source=source or "user",
-                feedback=clean_feedback,
-            )
-            self.session_store.update_status(
-                session_id,
-                "paused",
-                current_step=call_id,
-            )
+            try:
+                self.session_store.append_confirmation_event(
+                    session_id=session_id,
+                    call_id=call_id,
+                    confirmed=confirmed,
+                    tool_name=self._pending_tool_name(latest_pending),
+                    active_stream=False,
+                    source=source or "user",
+                    feedback=clean_feedback,
+                )
+            except Exception:
+                self.session_store.db.rollback()
+                raise
             return ConfirmToolResult(
                 ok=False,
                 resumable=True,
                 message=notice("resume", locale),
             )
 
-        self.session_store.update_status(
-            session_id,
-            "running",
-            clear_current_step=True,
-        )
+        self.session_store.db.commit()
         await queue.put(
             {"confirmed": confirmed, "feedback": clean_feedback}
             if clean_feedback

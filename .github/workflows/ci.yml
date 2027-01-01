@@ -54,19 +54,26 @@ jobs:
           DATABASE_URL: postgresql+psycopg2://postgres:ci-postgres@127.0.0.1:5432/postgres
         run: uv run --no-sync alembic upgrade head
 
-      - name: Run core unit tests
+      - name: Run core unit tests and type check
         if: github.event_name != 'workflow_dispatch'
         env: &test-env
           DATABASE_URL: sqlite:///./chat_resume_test.db
           SECRET_KEY: ci-local-only-test-key-not-for-production
           FRONTEND_URL: http://localhost:3000
           BACKEND_CORS_ORIGINS: http://localhost:3000
-        run: >-
-          uv run --no-sync python -m pytest -q --tb=short
-          tests/test_config_security.py tests/test_oauth_state_service.py
-          tests/test_resume_document_mutation.py tests/test_resume_schema_normalization.py
-          tests/test_resume_agent_sse_cursor.py tests/test_resume_layout_config_schema.py
-          tests/test_billing_webhook_idempotency.py
+        run: |
+          TIMEFORMAT='basedpyright %3R s'
+          time uv run --no-sync basedpyright &
+          types=$!
+          status=0
+          TIMEFORMAT='pytest %3R s'
+          time uv run --no-sync python -m pytest -q --tb=short \
+            tests/test_config_security.py tests/test_oauth_state_service.py \
+            tests/test_resume_document_mutation.py tests/test_resume_schema_normalization.py \
+            tests/test_resume_agent_sse_cursor.py tests/test_resume_layout_config_schema.py \
+            tests/test_billing_webhook_idempotency.py || status=$?
+          wait "$types" || status=$?
+          exit "$status"
 
       - name: Run tests
         if: github.event_name == 'workflow_dispatch'
@@ -74,6 +81,7 @@ jobs:
         run: uv run --no-sync python -m pytest tests -q --tb=short
 
       - name: Type check
+        if: github.event_name == 'workflow_dispatch'
         run: uv run --no-sync basedpyright
 
   frontend:
@@ -97,18 +105,26 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Type check
-        run: npm run type-check
-
-      - name: Test frontend modules and server-side HTTP client
+      - name: Type check, test modules and HTTP client, and build
+        shell: bash
         run: |
-          npm test
-          npm run check:http-client-no-window
+          # Snapshot inputs before Next writes next-env.d.ts and generated types.
+          snapshot=$(mktemp -d)
+          tar --exclude=./node_modules -cf - . | tar -xf - -C "$snapshot"
+          ln -s "$PWD/node_modules" "$snapshot/node_modules"
+          TIMEFORMAT='type-check %3R s'
+          time (cd "$snapshot" && npm run type-check) &
+          types=$!
+          TIMEFORMAT='tests+http %3R s'
+          time (npm test && npm run check:http-client-no-window) &
+          tests=$!
 
-      - name: Build
-        env:
-          NEXT_PUBLIC_API_URL: http://127.0.0.1:18080
-        run: npm run build
+          status=0
+          TIMEFORMAT='build %3R s'
+          time NEXT_PUBLIC_API_URL=http://127.0.0.1:18080 npm run build || status=$?
+          wait "$types" || status=$?
+          wait "$tests" || status=$?
+          exit "$status"
 
       - name: Install Chromium
         if: github.event_name == 'workflow_dispatch'

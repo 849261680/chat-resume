@@ -97,10 +97,13 @@ class Probe:
             choice = data["choices"][0]
         else:
             choice = mock(self.case, turn)
+        if choice.get("error") or choice["message"].get("error"):
+            raise ValueError("invalid completion")
         self.evidence.append(choice)
-        message = decode(choice)
-        if message.stop_reason == "toolUse" and (turn or self.case["approve"] is None):
+        if choice["message"].get("tool_calls") and (turn or self.case["approve"] is None):
+            self.row["checks"]["authorized"] = False
             raise ValueError("unauthorized tool")
+        message = decode(choice)
         return await ScriptedStream([message])(model, context, options)
 
 

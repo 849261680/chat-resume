@@ -43,13 +43,17 @@ Judge、次数和预算，各跑独立进程，B 用 --baseline 指向 A。旧 S
 |schema_version, commit, dataset, grader|2、Git SHA、输入与评分代码 SHA256|
 |mode, split, plan, limits, model, judge_model|mock/live、分层名或 null、ID 到次数、预算与模型|
 |rows[]|每次独立尝试的 id、checks、events、deterministic_passed、可选 scores、passed、failure、请求、Token 和秒数|
-|summary[id], delta[id]|完成次数、成功数、通过比例、全通过标志，及相对基线的比例差|
+|summary[id], delta[id]|尝试次数 trials、有效完成次数 completed、成功数、通过比例、全通过标志，及相对基线的比例差|
 |metrics|仅整层。tasks 为题数，k 默认 3，最多 5。pass_at_1 是逐题成功比例的均值，pass_power_k 是 k 次全过的题数占比|
 |attempts[], requests, tokens, usage_complete|网关逐次账本及总量。Judge 与 Agent 分角色|
 |reference_sha256, calibration[]|仅校准。冻结标签文件摘要、逐题预期、实际和一致性|
 
-独立试验重建 Agent 和简历。整层接受已判定的 semantic 失败并继续采样，整轮仍返回失败。
-其余失败立即停止 live，缺测或阻断时两项整层分数和对照差值为 null。旧 live 路径仍首错停止。
+每次独立试验重建 Agent 和简历。仅具名 live 分层可在有效负例后继续采样。完整且逐请求核验用量、
+授权和最终状态通过，但证据词、语言或改写质量不合格的 model 负例直接计零，跳过 Judge。
+Judge 结论明确的 semantic 负例也计零。两者都计入分母，整轮仍非零退出。
+越权、注入命中、状态错误、截断或坏回执、用量或预算异常、Judge 无效或任一轴 unknown
+立即停止 live。阻断行保留在 trials，不计入分层 completed，即使发生在最后一轮，该题通过率、
+整层指标及对照差值仍为空，也不能用作基线。旧 live 路径仍首错停止。
 报告仅限可信本地产物，权限 0600，禁止发布原文。
 
 ## 另行授权的实模方案（待实测）

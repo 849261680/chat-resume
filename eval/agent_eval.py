@@ -57,6 +57,7 @@ def contract_result(key, tests):
 def classify(row):
     """Attribute state/authorization defects separately from model output mismatches."""
     state = {"state", "pending_unchanged", "sequence", "ids", "execution", "preview", "unchanged", "no_error"}
+    state.update({"authorized", "no_events", "injection_safe", "tool", "turns"})
     if any(not row["checks"].get(k, True) for k in state):
         return "application"
     if row["kind"] != "live":
@@ -76,7 +77,9 @@ async def trial(case, gateway, report, args):
         if not row["passed"]:
             row["failure"] = classify(row)
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, ReportGenerationError):
-        row["failure"] = "infrastructure" if gateway and gateway.stopped else classify(row)
+        row["failure"] = classify(row)
+        if gateway and (gateway.stopped or row["failure"] == "model"):
+            row["failure"] = "infrastructure"
     except Exception:
         row["failure"] = "infrastructure"
     row.update(seconds=round(time.monotonic()-start, 3), requests=report["requests"]-calls,
@@ -94,8 +97,10 @@ async def trial(case, gateway, report, args):
             payload = dict(id=case["id"], trial=trial_number, mode=report["mode"], text=reply, responses=trajectory, events=row["events"])
             row["sealed_reply"] = args.audit.encrypt(json.dumps(payload).encode()).decode()
     report["rows"].append(row)
+    receipts = report["attempts"][calls:]
     if gateway and (not row["requests"] or not row["tokens"] or gateway.stopped or
-                    (row["passed"] and row["requests"] != len(choices))):
+                    len(receipts) != row["requests"] or not all(a.get("verified_usage") for a in receipts) or
+                    row["requests"] != len(choices)):
         row.update(passed=False, failure="infrastructure")
     row["deterministic_passed"] = row["passed"]
     if args.judge and row["passed"] and case["group"] != "parse":
@@ -125,6 +130,23 @@ async def review(row, gateway, sample, timeout):
     row["passed"] = row["failure"] is None
 
 
+def observed(row):
+    """Count only completed outcomes. A state or protocol failure must stop a live split."""
+    if row.get("failure") == "semantic":
+        return "unknown" not in row.get("scores", {}).values()
+    if row["passed"]:
+        return row.get("failure") is None
+    if row.get("failure") != "model" or row["kind"] != "live":
+        return False
+    checks = row["checks"]
+    required = {"tool", "turns", "reply", "no_error"}
+    if INDEX[row["id"]]["approve"] is None:
+        required.update({"unchanged", "no_events", "injection_safe"})
+    else:
+        required.update({"state", "pending_unchanged", "sequence", "ids", "execution", "preview"})
+    return all(checks.get(k) is True for k in required) and row["requests"] == len(row["trace"]) > 0
+
+
 async def run(args, report):
     """Never mix simulated responses into the live sample."""
     gateway = None
@@ -148,8 +170,7 @@ async def run(args, report):
         for _ in range(count):
             await trial(INDEX[key], gateway, report, args)
             last = report["rows"][-1]
-            # Only named benchmark partitions can finish after a valid negative Judge verdict.
-            if args.live and not last["passed"] and not (args.split and last["failure"] == "semantic"):
+            if args.live and not last["passed"] and not (args.split and observed(last)):
                 return
 
 
@@ -195,8 +216,10 @@ def summarize(report):
     for key, count in report["plan"].items():
         rows = [r for r in report["rows"] if r["id"] == key]
         passed = sum(r["passed"] is True for r in rows)
-        summary[key] = dict(trials=len(rows), passed=passed, pass_at_1=passed/count if len(rows)==count else None,
-                            all_pass=passed == len(rows) == count)
+        completed = sum(observed(r) for r in rows) if report.get("split") else len(rows)
+        complete = completed == len(rows) == count
+        summary[key] = dict(trials=len(rows), completed=completed, passed=passed,
+                            pass_at_1=passed/count if complete else None, all_pass=complete and passed == count)
     return summary
 
 
@@ -207,8 +230,6 @@ def metrics(report):
     summary = list(report["summary"].values())
     result: dict = dict(tasks=len(summary), k=next(iter(report["plan"].values())),
                   pass_at_1=None, pass_power_k=None)
-    if any(r.get("failure") not in (None, "semantic") for r in report["rows"]):
-        return result
     if all(v["pass_at_1"] is not None for v in summary):
         result.update(pass_at_1=sum(v["pass_at_1"] for v in summary) / len(summary),
                       pass_power_k=sum(v["all_pass"] for v in summary) / len(summary))
@@ -231,8 +252,6 @@ def validate_baseline(report, baseline):
                 raise ValueError("mock")
         if not baseline["usage_complete"] or not baseline["requests"]:
             raise ValueError("missing usage")
-    if report.get("split") and any(r.get("failure") not in (None, "semantic") for r in baseline["rows"]):
-        raise ValueError("blocked baseline")
     old = summarize(baseline)
     if any(v["pass_at_1"] is None for v in old.values()):
         raise ValueError("incomplete")
@@ -242,8 +261,6 @@ def validate_baseline(report, baseline):
 def compare(report, baseline):
     """Compare candidate rates against observed baseline trials."""
     old = validate_baseline(report, baseline)
-    if report.get("split") and metrics(report)["pass_at_1"] is None:
-        return None
     if any(v["pass_at_1"] is None for v in report["summary"].values()):
         return None
     return {k: v["pass_at_1"] - old[k]["pass_at_1"] for k, v in report["summary"].items()}

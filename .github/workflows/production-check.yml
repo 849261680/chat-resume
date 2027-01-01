@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
   statuses: read
+  deployments: read
 
 concurrency:
   group: production-check-${{ github.ref }}
@@ -16,14 +17,23 @@ concurrency:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/candidate/production-browser')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Resolve the production revision
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then test "$sha" = "$GITHUB_SHA"; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - name: Wait for Vercel and Railway on this commit
         env:
           GH_TOKEN: ${{ github.token }}
-          REVISION: ${{ github.sha }}
+          REVISION: ${{ steps.release.outputs.sha }}
         shell: bash
         run: |
           for attempt in {1..40}; do
@@ -39,6 +49,26 @@ jobs:
           done
           echo "::error::Missing or incomplete deployment status for $REVISION"
           exit 1
+
+      - name: Snapshot active production deployments
+        id: before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.release.outputs.sha }}
+        shell: bash
+        run: &snapshot |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
+          # Require the latest deployment of each production environment to match main.
+          for env in Production 'chat-resume-backend / production'; do
+            id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/deployments" -f environment="$env" -f per_page=1 |
+              jq -er --arg sha "$REVISION" '.[0] | select(.sha == $sha) | .id')
+            state=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" --jq '.[0].state')
+            test "$state" = success
+            echo "$env deployment $id at $REVISION"
+            ids="${ids:-}:$id"
+          done
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+          test "$ids" = "${EXPECTED:-$ids}"
 
       - name: Verify API health, login page and anonymous access
         shell: bash
@@ -66,3 +96,103 @@ jobs:
         run: |
           curl -fsS --retry 3 --retry-all-errors --max-time 15 https://www.chatresume.tech/api/billing/creem/plan |
             jq -e '.interval == "MONTH" and .currency_code == "USD" and (.price | tonumber == 10) and (keys == ["currency_code","interval","price"])'
+
+      - name: Check anonymous production flows in Chrome
+        if: "!cancelled() && steps.before.outcome == 'success'"
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          cd "$(mktemp -d)"
+          # Use the Playwright Core tarball and integrity from frontend/package-lock.json without installing app dependencies.
+          curl -fsS --max-time 30 https://registry.npmjs.org/playwright-core/-/playwright-core-1.59.1.tgz -o core.tgz
+          test "$(openssl dgst -sha512 -binary core.tgz | openssl base64 -A)" = 'HBV/RJg81z5BiiZ9yPzIiClYV/QMsDCKUyogwH9p3MCP6IYjUFu/MActgYAvK0oWyV9NlwM3GLBjADyWgydVyg=='
+          tar -xzf core.tgz
+          node <<'JS'
+          // Fresh anonymous Chrome. Never print page content, credentials or browser diagnostics.
+          const { chromium } = require('./package')
+          const assert = require('node:assert/strict')
+          const site = 'https://www.chatresume.tech'
+          let stage = 'launch'
+
+          // Exercise navigation and the anonymous authorization boundary without submitting forms.
+          async function check() {
+            const browser = await chromium.launch({ channel: 'chrome' })
+            try {
+              const page = await browser.newPage({ locale: 'zh-CN', serviceWorkers: 'block' })
+              page.setDefaultTimeout(15000)
+              const errors = new Set()
+              const protectedPaths = ['/api/auth/me', '/api/auth/refresh', '/api/resumes']
+              page.on('pageerror', () => errors.add('script'))
+              page.on('crash', () => errors.add('crash'))
+              page.on('console', msg => {
+                if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource:')) errors.add('console')
+              })
+              page.on('response', res => {
+                const url = new URL(res.url())
+                if (protectedPaths.includes(url.pathname) && res.status() === 401) return
+                if (res.status() >= 400) errors.add('http')
+              })
+              page.on('requestfailed', req => {
+                if (req.failure()?.errorText !== 'net::ERR_ABORTED') errors.add('network')
+              })
+              await page.route('**/*', route => {
+                const req = route.request()
+                if (['GET', 'HEAD', 'OPTIONS'].includes(req.method())) return route.continue()
+                if (req.method() === 'POST' && req.url() === site + '/api/auth/refresh') return route.continue()
+                errors.add('unexpected-write')
+                return route.abort()
+              })
+
+              stage = 'login'
+              assert.equal((await page.goto(site + '/zh/login')).status(), 200)
+              await page.getByRole('heading', { name: '欢迎回来', exact: true }).waitFor()
+              await page.locator('form input[type=email]').waitFor()
+              await page.locator('form input[type=password]').waitFor()
+              await page.getByRole('button', { name: '登录', exact: true }).click({ trial: true })
+              // An empty password toggle only works once the client has hydrated.
+              await page.locator('form button[type=button]').click()
+              await page.locator('input[autocomplete=current-password][type=text]').waitFor()
+              console.log('PASS login controls and hydration')
+
+              stage = 'navigation'
+              await page.locator('a[href="/zh/register"]').click()
+              await page.waitForURL(site + '/zh/register')
+              await page.getByRole('heading', { name: '创建账户', exact: true }).waitFor()
+              await page.locator('a[href="/zh/login"]').click()
+              await page.waitForURL(site + '/zh/login')
+              await page.locator('form input[type=password]').waitFor()
+              console.log('PASS login to registration and back')
+
+              stage = 'anonymous'
+              await page.goto(site + '/zh/resumes')
+              const login = new URL(page.url())
+              assert.equal(login.origin + login.pathname, site + '/zh/login')
+              assert.equal(login.searchParams.get('next'), '/resumes')
+              await page.getByRole('heading', { name: '欢迎回来', exact: true }).waitFor()
+              assert.equal(await page.evaluate(async () => (await fetch('/api/resumes', {
+                credentials: 'omit', redirect: 'error', cache: 'no-store'
+              })).status), 401)
+              console.log('PASS protected page redirect and anonymous API 401')
+              stage = 'browser'
+              if (errors.size) console.log('Error categories:', [...errors].join(','))
+              assert.equal(errors.size, 0)
+              console.log('PASS no unexpected browser errors')
+            } finally {
+              await browser.close()
+            }
+          }
+
+          check().catch(() => {
+            console.error('Production browser check failed at ' + stage)
+            process.exitCode = 1
+          })
+          JS
+
+      - name: Confirm production revision and deployment IDs did not change
+        if: always() && steps.before.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.release.outputs.sha }}
+          EXPECTED: ${{ steps.before.outputs.ids }}
+        shell: bash
+        run: *snapshot

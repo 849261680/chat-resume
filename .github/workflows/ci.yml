@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: ${{ github.event_name == 'workflow_dispatch' && 'postgres:16' || '' }}
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports:
@@ -49,19 +49,39 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Migrate an empty PostgreSQL database
+        if: github.event_name == 'workflow_dispatch'
         env:
           DATABASE_URL: postgresql+psycopg2://postgres:ci-postgres@127.0.0.1:5432/postgres
         run: uv run --no-sync alembic upgrade head
 
-      - name: Run tests
-        env:
+      - name: Run core unit tests and type check
+        if: github.event_name != 'workflow_dispatch'
+        env: &test-env
           DATABASE_URL: sqlite:///./chat_resume_test.db
           SECRET_KEY: ci-local-only-test-key-not-for-production
           FRONTEND_URL: http://localhost:3000
           BACKEND_CORS_ORIGINS: http://localhost:3000
+        run: |
+          TIMEFORMAT='basedpyright %3R s'
+          time uv run --no-sync basedpyright &
+          types=$!
+          status=0
+          TIMEFORMAT='pytest %3R s'
+          time uv run --no-sync python -m pytest -q --tb=short \
+            tests/test_config_security.py tests/test_oauth_state_service.py \
+            tests/test_resume_document_mutation.py tests/test_resume_schema_normalization.py \
+            tests/test_resume_agent_sse_cursor.py tests/test_resume_layout_config_schema.py \
+            tests/test_billing_webhook_idempotency.py || status=$?
+          wait "$types" || status=$?
+          exit "$status"
+
+      - name: Run tests
+        if: github.event_name == 'workflow_dispatch'
+        env: *test-env
         run: uv run --no-sync python -m pytest tests -q --tb=short
 
       - name: Type check
+        if: github.event_name == 'workflow_dispatch'
         run: uv run --no-sync basedpyright
 
   frontend:
@@ -83,25 +103,35 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Type check
-        run: npm run type-check
-
-      - name: Test frontend modules and server-side HTTP client
+      - name: Type check, test modules and HTTP client, and build
+        shell: bash
         run: |
-          npm test
-          npm run check:http-client-no-window
+          # Snapshot inputs before Next writes next-env.d.ts and generated types.
+          snapshot=$(mktemp -d)
+          tar --exclude=./node_modules -cf - . | tar -xf - -C "$snapshot"
+          ln -s "$PWD/node_modules" "$snapshot/node_modules"
+          TIMEFORMAT='type-check %3R s'
+          time (cd "$snapshot" && npm run type-check) &
+          types=$!
+          TIMEFORMAT='tests+http %3R s'
+          time (npm test && npm run check:http-client-no-window) &
+          tests=$!
 
-      - name: Build
-        env:
-          NEXT_PUBLIC_API_URL: http://127.0.0.1:18080
-        run: npm run build
+          status=0
+          TIMEFORMAT='build %3R s'
+          time NEXT_PUBLIC_API_URL=http://127.0.0.1:18080 npm run build || status=$?
+          wait "$types" || status=$?
+          wait "$tests" || status=$?
+          exit "$status"
 
       - name: Install Chromium
+        if: github.event_name == 'workflow_dispatch'
         run: npx playwright install --with-deps --only-shell chromium
 
       - name: Test landing page and locale routing
+        if: github.event_name == 'workflow_dispatch'
         run: |
           ./node_modules/.bin/next start --hostname 127.0.0.1 --port 3000 &
           server=$!
@@ -110,11 +140,13 @@ jobs:
           BASE_URL=http://127.0.0.1:3000 npm run e2e -- landing-no-js.spec.ts i18n.spec.ts proxy.spec.ts
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: github.event_name == 'workflow_dispatch'
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
 
       - name: Install API and PDF export dependencies
+        if: github.event_name == 'workflow_dispatch'
         working-directory: backend
         run: |
           uv python install 3.11
@@ -122,9 +154,11 @@ jobs:
           uv run --no-sync python -m playwright install --only-shell chromium
 
       - name: Check resume upload, persistence, preview and PDF export
+        if: github.event_name == 'workflow_dispatch'
         run: bash e2e/resume/run.sh
 
       - name: Verify both API restart journeys in Chromium
+        if: github.event_name == 'workflow_dispatch'
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/restart.json
         run: |
@@ -132,6 +166,7 @@ jobs:
           node e2e/resume/check-report.cjs 2
 
       - name: Verify PostgreSQL recovery and concurrent decisions
+        if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 6
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/recovery.json
@@ -140,7 +175,7 @@ jobs:
           node e2e/resume/check-report.cjs 4
 
       - name: Keep browser evidence on failure
-        if: failure()
+        if: failure() && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-failure

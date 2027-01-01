@@ -35,22 +35,27 @@ def payload(model, context, options):
 class Gateway:
     """Account for every attempt, including failed and truncated calls."""
 
-    def __init__(self, report):
+    def __init__(self, report, *, calls=6, tokens=LIMIT, model=MODEL):
         """Start with a fresh in-memory ledger."""
+        self.model = model
         self.report = report
+        self.calls, self.tokens = calls, tokens
         self.stopped = False
 
     async def send(self, body):
         """Reserve a conservative UTF-8 input bound plus framing and output."""
         report = self.report
-        if body.get("model") != MODEL or body.get("providerOptions") != {"gateway": {"only": ["token-pass"]}}:
+        if URL != "https://ai-gateway.vercel.sh/v1/chat/completions":
+            raise ValueError("unexpected Gateway origin")
+        if body.get("model") != self.model or body.get("providerOptions") != {"gateway": {"only": ["token-pass"]}}:
             raise ValueError("route")
         wire = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         reserve = len(wire) + OUTPUT + 1024
-        if self.stopped or report["requests"] >= 6 or report["tokens"] + reserve > LIMIT:
+        if self.stopped or report["requests"] >= self.calls or report["tokens"] + reserve > self.tokens:
+            self.stopped = True
             raise ValueError("budget")
         self.stopped = True
-        entry: dict = dict(sha256=hashlib.sha256(wire).hexdigest(), reserve=reserve)
+        entry: dict = dict(role="agent" if self.model == MODEL else "judge", sha256=hashlib.sha256(wire).hexdigest(), reserve=reserve)
         report["attempts"].append(entry)
         report["requests"] += 1
         started = time.monotonic()
@@ -83,13 +88,12 @@ class Gateway:
             "prompt_tokens", "completion_tokens", "total_tokens"))
         if any(type(n) is not int or n < 0 for n in (prompt, output, total)):
             raise ValueError("usage")
-        entry.update(input=prompt, output=output, total=total,
-                     reasoning=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"))
-        reasoning = entry["reasoning"]
+        reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
         if reasoning is not None and (type(reasoning) is not int or not 0 <= reasoning <= output):
             raise ValueError("reasoning")
+        entry.update(input=prompt, output=output, total=total, reasoning=reasoning)
         self.report["tokens"] += total
         if not prompt or not output or total != prompt + output or total > entry["reserve"] or output > OUTPUT:
             raise ValueError("usage")
-        if data.get("model") != MODEL or data.get("finalProvider", "token-pass") != "token-pass":
+        if data.get("model") != self.model or data.get("finalProvider", "token-pass") != "token-pass":
             raise ValueError("route")

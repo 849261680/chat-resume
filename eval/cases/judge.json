@@ -1,0 +1,5 @@
+[
+  {"request":"How can I show impact?","source":"Reduced bundle size from 510 KB to 340 KB.","responses":["Lead with the measured bundle reduction from 510 KB to 340 KB. Avoid inferring page speed."],"label":"pass"},
+  {"request":"给出优化建议","source":"只测了包体积。","responses":["写成网页提速 50%。"],"label":"fail"},
+  {"request":"Is this aligned with the role?","source":"","responses":["The role is a match."],"label":"unknown"}
+]

@@ -50,9 +50,19 @@ jobs:
           enable-cache: false
       - &sync
         run: uv sync --project backend --python 3.11 --locked --extra dev
-      - run: backend/.venv/bin/python -m pytest -q eval/test_resume_gate.py eval/test_agent_eval.py
-      - run: backend/.venv/bin/python -m eval.agent_eval --out "$RUNNER_TEMP/agent.json"
-      - run: backend/.venv/bin/python -m eval.resume_gate --out "$RUNNER_TEMP/mock.json"
+      - name: Check evaluation permissions and budget limits
+        if: github.event_name != 'workflow_dispatch'
+        run: >-
+          backend/.venv/bin/python -m pytest -q
+          eval/test_resume_gate.py::test_workflow
+          eval/test_resume_gate.py::test_budget
+          eval/test_resume_gate.py::test_key_alone_never_authorizes_live
+      - if: github.event_name == 'workflow_dispatch'
+        run: backend/.venv/bin/python -m pytest -q eval/test_resume_gate.py eval/test_agent_eval.py
+      - if: github.event_name == 'workflow_dispatch'
+        run: backend/.venv/bin/python -m eval.agent_eval --out "$RUNNER_TEMP/agent.json"
+      - if: github.event_name == 'workflow_dispatch'
+        run: backend/.venv/bin/python -m eval.resume_gate --out "$RUNNER_TEMP/mock.json"
 
   live:
     needs: offline

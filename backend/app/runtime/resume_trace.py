@@ -11,6 +11,7 @@ from time import monotonic
 from agents.tracing.provider import DefaultTraceProvider
 from agents.tracing.span_data import CustomSpanData
 from agents.tracing.spans import Span
+from agents.tracing.traces import Trace
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -39,38 +40,74 @@ def finish(span: Span[CustomSpanData] | None, status: str, reason: str | None = 
             sys.stderr.write(json.dumps(payload) + "\n")
 
 
-def child(name: str) -> Span[CustomSpanData] | None:
-    """Use an explicit parent even when SDK callbacks run in separate tasks."""
-    parent = _root.get()
+def _start_failed():
+    """Emit a fixed diagnostic without exception details or request context."""
+    with suppress(Exception):
+        sys.stderr.write('{"object": "trace.start_failed"}\n')
+
+
+def _start_span(name: str, parent: Trace | Span[CustomSpanData] | None) -> Span[CustomSpanData] | None:
+    """Drop a broken span without retrying or affecting the operation it measures."""
     if parent is None:
         return None
-    span = _provider.create_span(CustomSpanData(name, {}), parent=parent)
-    span.start()
-    return span
+    try:
+        span = _provider.create_span(CustomSpanData(name, {}), parent=parent)
+        span.start()
+        return span
+    except Exception:
+        _start_failed()
+        return None
+
+
+def child(name: str) -> Span[CustomSpanData] | None:
+    """Use an explicit parent even when SDK callbacks run in separate tasks."""
+    return _start_span(name, _root.get())
 
 
 @contextmanager
 def operation(name: str, session_id: str | None = None):
-    """Group authorized requests by session digest, with a separate root span per run."""
+    """Isolate SDK setup and teardown from the caller, including nested requests."""
+    if session_id is not None and os.getenv("RESUME_LOCAL_TRACE") != "1":
+        yield {}
+        return
     trace = None
     token = None
-    if session_id and os.getenv("RESUME_LOCAL_TRACE") == "1":
-        trace = _provider.create_trace("resume", trace_id="trace_" + digest(session_id))
-        trace.start()
-        span = _provider.create_span(CustomSpanData(name, {}), parent=trace)
-        span.start()
+    if session_id is not None:
+        try:
+            trace = _provider.create_trace("resume", trace_id="trace_" + digest(session_id))
+            trace.start()
+        except Exception:
+            _start_failed()
+            trace = None
+        span = _start_span(name, trace)
         token = _root.set(span)
     else:
         span = child(name)
-    if span is None:
-        yield {}
-        return
+    try:
+        if span is None:
+            yield {}
+            return
+        with _measure(span) as data:
+            yield data
+    finally:
+        if token is not None:
+            _root.reset(token)
+        if trace is not None:
+            with suppress(Exception):
+                trace.finish()
+
+
+@contextmanager
+def _measure(span: Span[CustomSpanData]):
+    """Keep cancellation, duplicate delivery and business failures distinct."""
     data = span.span_data.data
     start = monotonic()
     status, reason = "completed", None
     try:
         yield data
-        if data.get("success") is False:
+        if data.get("duplicate"):
+            status = "duplicate"
+        elif data.get("success") is False:
             status, reason = "failed", "tool"
     except (asyncio.CancelledError, GeneratorExit):
         status = "cancelled"
@@ -84,9 +121,6 @@ def operation(name: str, session_id: str | None = None):
     finally:
         data["duration_ms"] = int((monotonic() - start) * 1000)
         finish(span, status, reason)
-        if token is not None and trace is not None:
-            _root.reset(token)
-            trace.finish()
 
 
 def tool_fields(tool: str | None, call: str | None) -> dict[str, str]:

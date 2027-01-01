@@ -591,7 +591,7 @@ _RESUME_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "update_bullet",
             "description": (
-                "重写已有 bullet/亮点文本。"
+                "在用户已授权的范围内重写已有 bullet/亮点文本。拒绝原请求后，须经用户明确同意才能提议替代改写。"
                 "section 只能是 education、work_experience、projects、open_source；"
                 "item_id 和 bullet_id 必须来自当前简历；新增 bullet 用 add_bullet。"
                 "text 必须完整替换原文、有实质差异，不要传入原文。"

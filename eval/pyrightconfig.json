@@ -1,5 +1,5 @@
 {
   "extends": "../backend/pyrightconfig.json",
-  "include": ["resume_gate.py", "gate_gateway.py", "test_resume_gate.py"],
+  "include": ["resume_gate.py", "gate_gateway.py", "test_resume_gate.py", "agent_*.py", "test_agent_eval.py"],
   "extraPaths": ["..", "../backend"]
 }

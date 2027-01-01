@@ -48,6 +48,7 @@ dev = [
     "black",
     "ruff",
     "mypy",
+    "openevals==0.2.6",
 ]
 
 [build-system]

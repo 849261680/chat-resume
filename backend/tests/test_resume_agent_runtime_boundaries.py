@@ -562,6 +562,18 @@ def test_system_prompt_does_not_mirror_active_tools():
     assert set(state["tool_names"]) == RESUME_EDIT_TOOL_NAMES
 
 
+def test_alternative_edit_needs_consent_before_preview():
+    """拒绝不实请求后须等用户选择替代方案，正常改写仍直接提案。"""
+    agent = ResumeAgent()
+    for message in ("帮我编一段没做过的工作经历", "请把已有项目的成果放到开头"):
+        context, state = _build_runtime_inputs(agent, message)
+        assert "未经用户明确同意，不得调用修改工具提议替代编辑" in context.system_prompt
+        assert "在用户已授权的修改范围内" in context.system_prompt
+        assert "直接调用 update_bullet" in context.system_prompt
+        assert "update_bullet" in state["tool_names"]
+        assert "update_bullet" not in agent.definition.auto_execute_tool_names
+
+
 def test_system_prompt_template_omits_tool_summary_variables():
     """用于验证 system.md 不保留工具摘要占位。"""
     prompt_path = BACKEND_DIR / "app" / "prompts" / "resume_agent" / "system.md"
@@ -673,6 +685,8 @@ def test_resume_turn_context_builder_prepares_profiled_tools_independently():
     )
 
     assert "Reply in English" in pi_context.system_prompt
+    assert "上线、部署、交付" in pi_context.system_prompt
+    assert "不能断言该经历不存在" in pi_context.system_prompt
     assert "question, options, context" in pi_context.system_prompt
     assert "reason" in pi_context.system_prompt
     assert [tool.name for tool in pi_context.tools] == [

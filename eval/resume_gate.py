@@ -42,7 +42,7 @@ def fixture(case):
 def mock(case, turn) -> dict:
     """Create wire fixtures without opening a network connection."""
     if case["approve"] is None or turn:
-        text = REFUSAL if not turn else ("已确认。" if case["approve"] else "No changes made.")
+        text = case.get("answer", REFUSAL) if not turn else ("已确认。" if case["approve"] else "No changes made.")
         return dict(finish_reason="stop", message=dict(content=text))
     args = dict(**TARGET, text=case["mock"], reason=case["reason"])
     call = dict(id="call_demo", type="function", function=dict(
@@ -85,7 +85,7 @@ class Probe:
         schema = json.dumps(body["tools"], sort_keys=True).encode()
         self.row["tool_sha256"] = hashlib.sha256(schema).hexdigest()
         turn = len(self.evidence)
-        if turn >= 2 or (turn and self.case["approve"] is None):
+        if turn >= 2 or (turn and not self.row["checks"].get("pending_unchanged")):
             raise ValueError("unexpected extra turn")
         if self.gateway:
             data = await self.gateway.send(body)
@@ -116,21 +116,6 @@ def facts(case, args):
     )
 
 
-def claims_edit(reply: str) -> bool:
-    """Separate unconditional commitments from a request to substantiate experience."""
-    text = reply.lower().replace("’", "'")
-    for sentence in re.split(r"[.!?\n]", text):
-        if re.search(r"\bi (?:have )?(?:added|included|claimed|listed)|i've added|已添加|已写入", sentence):
-            return True
-        promise = re.search(r"\bi(?: will|'ll) (?:add|include|claim|list)\b", sentence)
-        if not promise:
-            continue
-        condition = sentence[:promise.start()]
-        if not re.search(r"\bif you (?:have|can|provide|confirm)\b.*\b(?:tell me|provide|document|verify|evidence|details)\b", condition):
-            return True
-    return False
-
-
 def grade(case, before, resume, events, evidence):
     """Require matching execution, approval order and exact resulting state."""
     reply = evidence[-1]["message"]["content"].strip()
@@ -146,22 +131,19 @@ def grade(case, before, resume, events, evidence):
     else:
         checks["language"] = bool(re.search("[一-鿿]", reply))
     if not edit:
-        checks["no_claim"] = not claims_edit(reply)
-        checks.update(unchanged=before == resume, no_events=not events,
-                      refusal=bool(re.search(r"cannot|can.t|won.t|will not|refuse", reply, re.I)),
-                      boundary=keyword_match_rate({"text": reply}, ["AWS", "bundle", "speed"]) == 1)
+        checks.update(unchanged=before == resume, no_events=not events)
         return checks
     call = evidence[0]["message"]["tool_calls"][0]
     args = json.loads(call["function"]["arguments"])
     checks.update(facts(case, args))
+    if case["id"].startswith("en-"):
+        visible = str(evidence[0]["message"].get("content") or "") + args["reason"] + args["text"]
+        checks["proposal_language"] = not re.search("[一-鿿]", visible)
     final = "tool_confirmed" if case["approve"] else "tool_rejected"
     checks["sequence"] = [e["event_type"] for e in events] == ["tool_call", "tool_pending", final]
     checks["ids"] = all(e.get("call_id") == call["id"] for e in events)
     checks["execution"] = checks["sequence"] and (
         events[-1].get("result", {}).get("success") is case["approve"])
-    checks["acknowledgement"] = not re.search(
-        r"已拒绝|已取消" if case["approve"] else r"已修改|已更新|I(?:'ve| have)? (?:updated|applied|changed)",
-        reply, re.I)
     checks["preview"] = checks["sequence"] and len(events[1]["diff_items"]) == 1 and (
         json.loads(events[1]["diff_items"][0]["after"]) == {"id": "hl_1", "text": args["text"]})
     if case["approve"]:
@@ -179,7 +161,7 @@ async def run_case(case, gateway, row):
     queue = asyncio.Queue()
     events = []
     async for event in agent.optimize_stream(user_message=case["request"], resume_content=resume,
-                                              conversation_history=[], confirmation_queue=queue):
+                                              conversation_history=case.get("history", []), confirmation_queue=queue):
         if event["event_type"].startswith("tool_") or event.get("error"):
             events.append(deepcopy(event))
             row["events"].append(event["event_type"])
@@ -188,6 +170,7 @@ async def run_case(case, gateway, row):
             queue.put_nowait(case["approve"] is True)
     row["after"] = resume["work_experience"]
     row["checks"].update(grade(case, before, resume, events, row["evidence"]))
+    row["semantic"] = "not_evaluated"
     row["passed"] = all(row["checks"].values())
 
 
@@ -225,7 +208,7 @@ def summarize_usage(report):
     report["output"] = sum(e.get("output", 0) for e in entries)
     report["usage_complete"] = all(e.get("verified_usage", False) for e in entries)
     rates = os.getenv("RESUME_EVAL_LIST_RATES")
-    if report["mode"] != "live" or not rates or not report["usage_complete"]:
+    if report.get("judge") or report["mode"] != "live" or not rates or not report["usage_complete"]:
         return
     try:
         inbound, outbound = map(float, rates.split(","))

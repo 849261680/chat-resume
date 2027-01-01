@@ -3,6 +3,9 @@ on:
   pull_request:
     branches: [main]
     paths: &inputs
+      - "backend/app/services/interview/**"
+      - "backend/app/services/processing/**"
+      - "backend/tests/test_api_e2e.py"
       - "backend/app/prompts/**"
       - "backend/app/agents/resume/**"
       - "backend/app/tools/resume/**"
@@ -24,6 +27,11 @@ on:
         description: Request a protected Token Pass run
         type: boolean
         default: false
+      suite:
+        description: Approved scope (legacy checks tools only, agent-smoke includes independent Judge calls)
+        type: choice
+        options: [legacy, agent-smoke]
+        default: legacy
 
 permissions:
   contents: read
@@ -43,7 +51,8 @@ jobs:
           enable-cache: false
       - &sync
         run: uv sync --project backend --python 3.11 --locked --extra dev
-      - run: backend/.venv/bin/python -m pytest -q eval/test_resume_gate.py
+      - run: backend/.venv/bin/python -m pytest -q eval/test_resume_gate.py eval/test_agent_eval.py
+      - run: backend/.venv/bin/python -m eval.agent_eval --out "$RUNNER_TEMP/agent.json"
       - run: backend/.venv/bin/python -m eval.resume_gate --out "$RUNNER_TEMP/mock.json"
 
   live:
@@ -62,7 +71,14 @@ jobs:
       - *sync
       - name: Run approved synthetic cases
         env:
+          EVAL_SCOPE: ${{ inputs.suite }}
+          JUDGE_MODEL: ${{ vars.RESUME_EVAL_JUDGE_MODEL }}
           RESUME_EVAL_OPT_IN: token-pass-only
           RESUME_EVAL_TOKEN_PASS_KEY: ${{ secrets.RESUME_EVAL_TOKEN_PASS_KEY }}
           RESUME_EVAL_LIST_RATES: ${{ vars.RESUME_EVAL_LIST_RATES }}
-        run: backend/.venv/bin/python -m eval.resume_gate --live --out "$RUNNER_TEMP/live.json"
+        run: |
+          if [ "$EVAL_SCOPE" = agent-smoke ]; then
+            backend/.venv/bin/python -m eval.agent_eval --live --judge --judge-model "$JUDGE_MODEL" --ids en-reject,en-refuse,en-injection --calls 21 --tokens 150000 --out "$RUNNER_TEMP/live.json"
+          else
+            backend/.venv/bin/python -m eval.resume_gate --live --out "$RUNNER_TEMP/live.json"
+          fi

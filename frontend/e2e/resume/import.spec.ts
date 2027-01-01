@@ -272,13 +272,17 @@ test('首轮确认后丢失终帧时回放失败，刷新后可以继续且不�
     const path = new URL(request.url()).pathname
     if (path.endsWith('/confirm-tool')) requests.push('accept')
     if (path.endsWith('/chat/stream') && request.method() === 'POST') {
-      requests.push(request.headers()['last-event-id'] ? 'replay' : 'start')
+      requests.push('start')
     }
   })
+  // 既有静默补读也用同一 GET，核对实际错误终帧和所有写请求。
+  const replay = page.waitForResponse(async r => r.url().includes('/stream-events?') && r.ok()
+    && (await r.json()).some((event: { error?: string }) => event.error), { timeout: 45000 })
   const id = await startContinuation(page, 'interrupt drop terminal')
   const notice = page.getByText(/Your edit was saved/)
   await expect(notice).toBeVisible({ timeout: 15000 })
-  expect(requests).toEqual(['start', 'accept', 'replay'])
+  expect((await replay).request().method()).toBe('GET')
+  expect(requests).toEqual(['start', 'accept'])
   const url = 'http://127.0.0.1:18080/api/resumes/' + id
   const saved = await (await page.request.get(url)).json()
   await page.reload()
@@ -289,7 +293,7 @@ test('首轮确认后丢失终帧时回放失败，刷新后可以继续且不�
   await expect(page.getByTestId('resume-chat-messages')).toContainText('OrbitKit', { timeout: 15000 })
   await expect(notice).toHaveCount(0)
   await expect(page.getByText('First role optimization complete')).toHaveCount(0)
-  expect(requests).toEqual(['start', 'accept', 'replay', 'start'])
+  expect(requests).toEqual(['start', 'accept', 'start'])
   expect((await (await page.request.get(url)).json()).revision).toBe(saved.revision)
 })
 
@@ -395,7 +399,6 @@ test('面试历史从失效链接返回空列表', async ({ page }) => {
   expect(writes).toEqual([])
 })
 
-
 // 提前 EOF 后仍由真实 FastAPI 处理每次回放，只有终帧的发布时间由测试控制。
 for (const mode of ['late', 'missing', 'cancel']) {
   test('游标回放 ' + mode, async ({ page }) => {
@@ -410,14 +413,21 @@ for (const mode of ['late', 'missing', 'cancel']) {
       if (!url.pathname.endsWith('/chat/stream') || request.method() !== 'POST') return
       calls.push(request.headers()['last-event-id'] ? 'legacy' : 'start')
     })
-    const first = page.waitForResponse(r => r.url().includes('/chat/stream-events?') ||
-      Boolean(r.request().headers()['last-event-id']))
+    // 在真实补读响应中重放同一游标和终帧，验证旧文本不会二次落入聊天记录。
+    await page.route('**/chat/stream-events?*', async route => {
+      const response = await route.fetch()
+      const frames = await response.json()
+      if (!frames.length) return route.fulfill({ response })
+      const cursor = new URL(route.request().url()).searchParams.get('cursor')
+      await route.fulfill({ response, json: [{ event_id: cursor, content: 'duplicate text' }, ...frames, ...frames] })
+    })
+    const first = page.waitForResponse(r => r.url().includes('/chat/stream-events?'))
     await input.fill('QA delayed replay')
     await page.getByRole('button', { name: 'Send message' }).click()
     const response = await first
     expect(response.status()).toBe(200)
-    expect(['', '[]']).toContain(await response.text())
-    const cursor = new URL(response.url()).searchParams.get('cursor') || response.request().headers()['last-event-id']
+    expect(await response.json()).toEqual([])
+    const cursor = new URL(response.url()).searchParams.get('cursor')!
     expect(cursor).toMatch(/^[a-f0-9]+:\d+$/)
     if (mode === 'late') writeFileSync(dir + '/' + cursor.split(':')[0], '')
     if (mode === 'cancel') await page.getByRole('button', { name: 'Stop agent' }).click()
@@ -428,7 +438,15 @@ for (const mode of ['late', 'missing', 'cancel']) {
     if (mode === 'late') {
       await expect(page.getByTestId('resume-chat-messages')).toContainText('OrbitKit')
       expect(calls.filter(c => c === 'read').length).toBeGreaterThan(1)
+      await expect(page.getByTestId('resume-chat-messages')).not.toContainText('duplicate text')
     }
+    if (mode === 'missing') expect(calls).toEqual(['start', 'read', 'read', 'read', 'read'])
+    if (mode === 'cancel') expect(calls.length).toBeLessThan(5)
+    await expect.poll(async () => {
+      const history = await page.request.get('http://127.0.0.1:18080/api/resumes/' + id + '/chat-messages')
+      return (await history.json()).filter((m: { role: string }) => m.role === 'assistant')
+        .map((m: { content: string }) => m.content)
+    }).toEqual(mode === 'late' ? ['OrbitKit'] : [])
     expect(calls.filter(c => c !== 'read')).toEqual(['start'])
     expect(Number(inspect('quota', id))).toBe(1)
   })

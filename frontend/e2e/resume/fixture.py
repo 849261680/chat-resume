@@ -128,6 +128,7 @@ class Model(BaseHTTPRequestHandler):
 def delay_terminal_frames():
     """在 SSE 结束后等浏览器读到空回放，再由独立连接写入真实终帧。"""
     from app.infra.database import SessionLocal
+    from app.types.stream import ResumeStreamEvent
     from app.services.agent.resume_agent_run import ResumeAgentRunOrchestrator
     from app.state.store import AgentSessionStore
 
@@ -145,7 +146,7 @@ def delay_terminal_frames():
         with SessionLocal() as db:
             record(AgentSessionStore(db), session_id=session_id, event=event)
 
-    def intercept(store, *, session_id, event):
+    def intercept(store, *, session_id, event) -> ResumeStreamEvent:
         """模拟响应提前 EOF，其他会话仍走正常落库路径。"""
         if event.get("done") and not event.get("error"):
             first = store.get_latest_event(session_id, event_type="user_message")
@@ -153,7 +154,7 @@ def delay_terminal_frames():
                 writer = asyncio.create_task(release(session_id, event))
                 writers.add(writer)
                 writer.add_done_callback(writers.discard)
-                return {"qa_eof": True}
+                return {}
         return record(store, session_id=session_id, event=event)
 
     ResumeAgentRunOrchestrator._record_stream_event = staticmethod(intercept)
@@ -186,10 +187,10 @@ def serve():
         original = ResumeAgent.optimize_stream
 
         @wraps(original)
-        async def continuation(agent, **kwargs):
+        async def continuation(self, *args, **kwargs):
             """保留真实工具执行和落库，仅控制确认后续写的延迟与失败。"""
             jd = kwargs["resume_content"].get("job_application", {}).get("jd_text", "")
-            async for event in original(agent, **kwargs):
+            async for event in original(self, *args, **kwargs):
                 yield event
                 if event.get("tool_confirmed") and "QA continuation" in jd:
                     await asyncio.sleep(10 if "stop early" in jd else 3)
@@ -211,7 +212,7 @@ def serve():
             if payload.get("error") and session in drop_terminal:
                 drop_terminal.remove(session)
                 return ": dropped terminal\n\n"
-            if payload.get("qa_eof"):
+            if not payload:
                 return ": disconnected\n\n"
             if payload.get("tool_pending"):
                 return ": buffered\n\n"

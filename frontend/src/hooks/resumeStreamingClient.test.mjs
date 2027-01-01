@@ -43,14 +43,14 @@ function streamResponse(text) {
   }
 }
 
-test('streaming client parses SSE and replays once with Last-Event-ID', async () => {
+test('streaming client parses SSE and reads the next cursor without resending the message', async () => {
   const requests = []
-  const fetchImpl = async (_url, init) => {
-    requests.push(init)
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, ...init })
     if (requests.length === 1) {
       return streamResponse('id: sess_1:1\ndata: {"event_type":"text_delta","content":"先改"}\n')
     }
-    return streamResponse('id: sess_1:2\ndata: {"done":true}\n')
+    return Response.json([{ event_id: 'sess_1:2', done: true }])
   }
   const client = new ResumeStreamingClient({
     apiBaseUrl: 'https://api.example.com',
@@ -73,7 +73,9 @@ test('streaming client parses SSE and replays once with Last-Event-ID', async ()
   assert.equal(events[0].protocolEvent?.type, 'text')
   assert.equal(events[1].data.done, true)
   assert.equal(requests.length, 2)
-  assert.equal(requests[1].headers['Last-Event-ID'], 'sess_1:1')
+  assert.match(requests[1].url, /stream-events\?resume_id=7&cursor=sess_1%3A1$/)
+  assert.equal(requests[1].method, 'GET')
+  assert.equal(requests[1].body, undefined)
 })
 
 test('streaming client calls the default browser fetch with a window receiver', async () => {
@@ -181,21 +183,21 @@ test('a live terminal frame releases the stream without cancelling the response'
   assert.equal(cancelled, false)
 })
 
-// 两次 EOF 都没有终帧时需明确报错，不能重新启动模型。
-test('missing terminal event fails after one cursor replay', async () => {
-  const headers = []
+// 补读耗尽后应明确报错，不能重新启动模型。
+test('missing terminal event fails after bounded reads', async () => {
+  const methods = []
   const client = new ResumeStreamingClient({
     fallbackToolName: 'Tool',
     async fetchImpl(url, init) {
-      headers.push(init.headers)
+      methods.push(init.method)
+      if (init.method === 'GET') return Response.json([])
       return streamResponse('id: s:1\ndata: {"tool_confirmed":true,"call_id":"edit"}\n')
     },
   })
   const stream = client.stream({ resumeId: 7 })
   await stream.next()
   await assert.rejects(stream.next(), /interrupted/)
-  assert.equal(headers.length, 2)
-  assert.equal(headers[1]['Last-Event-ID'], 's:1')
+  assert.deepEqual(methods, ['POST', 'GET', 'GET', 'GET', 'GET'])
 })
 
 test('a stale confirmation is not a duplicate success', async () => {
@@ -213,8 +215,9 @@ test('a broken read resumes from the saved tool without duplicating the edit', a
     fallbackToolName: 'Tool',
     async fetchImpl(url, init) {
       if (calls++) {
-        assert.equal(init.headers['Last-Event-ID'], 's:1')
-        return streamResponse('id: s:2\ndata: {"done":true,"error":"interrupted"}\n')
+        assert.equal(init.method, 'GET')
+        assert.match(url, /cursor=s%3A1$/)
+        return Response.json([{ event_id: 's:2', done: true, error: 'interrupted' }])
       }
       return new Response(new ReadableStream({
         start(controller) {
@@ -226,6 +229,59 @@ test('a broken read resumes from the saved tool without duplicating the edit', a
   })
   const frames = []
   for await (const event of client.stream({ resumeId: 7 })) frames.push(event.data)
-  assert.deepEqual(frames, [{ tool_confirmed: true, call_id: 'c' }, { done: true, error: 'interrupted' }])
+  assert.deepEqual(frames, [{ tool_confirmed: true, call_id: 'c' }, { event_id: 's:2', done: true, error: 'interrupted' }])
   assert.equal(calls, 2)
+})
+
+test('empty and partial reads keep the highest cursor and ignore stale or foreign events', async () => {
+  const cursors = []
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool',
+    async fetchImpl(url, init) {
+      if (init.method === 'POST') return streamResponse('id: s:2\ndata: {"content":"A"}\n')
+      cursors.push(new URL(url, 'http://example.test').searchParams.get('cursor'))
+      if (cursors.length === 1) return Response.json([])
+      if (cursors.length === 2) return Response.json([
+        { event_id: 's:4', content: 'B' }, { event_id: 's:3', content: 'old' },
+        { event_id: 'other:5', done: true },
+      ])
+      return Response.json([{ event_id: 's:4', content: 'B' }, { event_id: 's:6', done: true }])
+    },
+  })
+  const frames = await Array.fromAsync(client.stream({ resumeId: 7 }))
+  assert.deepEqual(cursors, ['s:2', 's:2', 's:4'])
+  assert.deepEqual(frames.map(f => f.nextCursor), ['s:2', 's:4', 's:6'])
+  assert.equal(frames.at(-1).state.content, 'AB')
+})
+
+test('missing cursor or access failure stops immediately', async () => {
+  for (const status of [0, 401, 403, 404]) {
+    const methods = []
+    const client = new ResumeStreamingClient({
+      fallbackToolName: 'Tool',
+      async fetchImpl(url, init) {
+        methods.push(init.method)
+        if (init.method === 'GET') return new Response(null, { status })
+        return streamResponse(status ? 'id: s:1\ndata: {}\n' : 'data: {}\n')
+      },
+    })
+    await assert.rejects(Array.fromAsync(client.stream({ resumeId: 7 })), status ? { status } : /interrupted/)
+    assert.deepEqual(methods, status ? ['POST', 'GET'] : ['POST'])
+  }
+})
+
+test('stopping during replay backoff cancels further reads', async () => {
+  const controller = new AbortController()
+  const methods = []
+  const client = new ResumeStreamingClient({
+    fallbackToolName: 'Tool',
+    async fetchImpl(url, init) {
+      methods.push(init.method)
+      if (init.method === 'POST') return streamResponse('id: s:1\ndata: {}\n')
+      setTimeout(() => controller.abort(), 10)
+      return Response.json([])
+    },
+  })
+  await Array.fromAsync(client.stream({ resumeId: 7, signal: controller.signal }))
+  assert.deepEqual(methods, ['POST', 'GET'])
 })

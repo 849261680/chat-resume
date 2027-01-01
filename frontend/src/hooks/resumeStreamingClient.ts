@@ -66,6 +66,20 @@ export type ResumeStreamingReduction = StreamingSseReduction & {
   replayAttempted: boolean
 }
 
+// 断流补读的退避也受用户停止和总时限约束。
+function waitForReplay(ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    // 正常唤醒和撤销共用清理，避免在长会话中留下监听。
+    const finish = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal.addEventListener('abort', finish, { once: true })
+  })
+}
+
 export class ResumeStreamingClient {
   private readonly idleMs: number
   private readonly apiBaseUrl: string
@@ -84,19 +98,34 @@ export class ResumeStreamingClient {
   async *stream(request: ResumeStreamingRequest): AsyncGenerator<ResumeStreamingReduction> {
     const session = createStreamingSseSession(this.fallbackToolName)
     let cursor = request.followSession ? `${request.followSession}:0` : null
-    let replay = false
-    while (true) {
-      const response = request.followSession ? null : await this.postStream(request, cursor)
-      for await (const event of this.readEvents(request, session, response, cursor)) {
-        cursor = event.nextCursor ?? cursor
-        yield { ...event, replayAttempted: replay || !!request.followSession }
-        if (event.data.done || event.data.error) return
-      }
-      if (request.signal?.aborted) return
-      if (!cursor || replay || request.followSession) throw new StreamInterruptedError('Stream interrupted')
-      session.resetFrame()
-      replay = true
+    const response = request.followSession ? null : await this.postStream(request)
+    for await (const event of this.readEvents(request, session, response, cursor)) {
+      cursor = event.nextCursor ?? cursor
+      yield { ...event, replayAttempted: !!request.followSession }
+      if (event.data.done || event.data.error || event.data.cancelled) return
     }
+    if (request.signal?.aborted) return
+    if (!cursor || !/^[^:]+:\d+$/.test(cursor)) throw new StreamInterruptedError('Stream interrupted')
+
+    // EOF 可能早于后台提交终帧。只 GET 公开事件，整个恢复窗口最多 5 秒。
+    let after: string = cursor
+    const deadline = AbortSignal.timeout(5000)
+    const signal = request.signal ? AbortSignal.any([request.signal, deadline]) : deadline
+    for (const delay of [0, 300, 700, 1300]) {
+      if (delay && !signal.aborted) await waitForReplay(delay, signal)
+      if (signal.aborted) break
+      const events = await this.catchUp({ ...request, signal }, session, after).catch(error => {
+        if (!signal.aborted) throw error
+        return []
+      })
+      for (const event of events) {
+        if (signal.aborted) break
+        after = event.nextCursor ?? after
+        yield { ...event, replayAttempted: true }
+        if (event.data.done || event.data.error || event.data.cancelled) return
+      }
+    }
+    if (!request.signal?.aborted) throw new StreamInterruptedError('Stream interrupted')
   }
 
   // 保留同一个待读请求，避免超时时重复调用 read 丢掉迟到的事件。
@@ -113,7 +142,7 @@ export class ResumeStreamingClient {
     let lastProgress = Date.now()
     try {
       while (!request.signal?.aborted) {
-        // 网络中断与正常 EOF 一样，仅凭已收到的游标回放一次。
+        // 网络中断与正常 EOF 一样，交给有界只读补读处理。
         const chunk = initial ? null : await this.waitForChunk(read, watching && !!cursor)
           .catch(() => ({ done: true, value: undefined } as const))
         initial = false
@@ -165,7 +194,19 @@ export class ResumeStreamingClient {
     if (!response || response.status >= 500 || response.status === 429) return []
     if (!response.ok) throw new ResumeStreamingHttpError(response.status, 'Could not sync changes')
     const events: Record<string, unknown>[] = await response.json()
-    return events.map(event => session.reduceData(event)).filter(event => event !== null)
+    const [id, sequence] = cursor.split(':')
+    let latest = Number(sequence)
+    const result: StreamingSseReduction[] = []
+    for (const event of events) {
+      const match = /^([^:]+):(\d+)$/.exec(String(event.event_id))
+      if (!match || match[1] !== id) continue
+      const next = Number(match[2])
+      if (!Number.isSafeInteger(next) || next <= latest) continue
+      latest = next
+      const reduced = session.reduceData(event)
+      if (reduced) result.push(reduced)
+    }
+    return result
   }
 
   // 用于读取后端持久化的待确认工具动作。
@@ -239,15 +280,11 @@ export class ResumeStreamingClient {
   }
 
   // 用于发送一次 Resume Agent streaming HTTP 请求。
-  private async postStream(
-    request: ResumeStreamingRequest,
-    lastEventId: string | null,
-  ): Promise<Response> {
+  private async postStream(request: ResumeStreamingRequest): Promise<Response> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Client-Request-ID': request.clientRequestId,
     }
-    if (lastEventId) headers['Last-Event-ID'] = lastEventId
     const response = await this.fetchImpl(apiUrl('/api/ai/chat/stream', this.apiBaseUrl), {
       method: 'POST',
       credentials: 'include',

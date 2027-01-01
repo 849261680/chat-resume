@@ -8,8 +8,9 @@ from typing import Any
 from app.agents.resume.language import notice
 from app.models.resume import Resume
 from app.runtime.permissions import ConfirmationSessionManager, confirmation_manager
+from app.runtime.resume_trace import operation, tool_fields
 from app.runtime.tool_confirmation import normalize_confirmation_feedback
-from app.state.models import AgentEvent
+from app.state.models import AgentEvent, AgentSession
 from app.state.store import AgentSessionStore
 
 
@@ -68,6 +69,20 @@ class ResumeAgentSessionService:
         session = self.session_store.get_session(session_id)
         if not session or session.user_id != user_id:
             raise ResumeAgentSessionNotFound(f"Session {session_id} 不存在")
+        with operation("session.decision", session_id) as data:
+            data.update(tool_fields(None, call_id))
+            result = await self._confirm_authorized(session, call_id, confirmed, source, feedback)
+            if result.duplicate:
+                data["duplicate"] = True
+            else:
+                data.update(confirmed=confirmed, resumable=result.resumable)
+            return result
+
+    async def _confirm_authorized(
+        self, session: AgentSession, call_id: str, confirmed: bool, source: str | None, feedback: str | None,
+    ) -> ConfirmToolResult:
+        """Validate the pending call and persist or enqueue the authorized decision."""
+        session_id, user_id = session.id, session.user_id
         locale = (session.metadata_json or {}).get("conversation_locale", "zh")
         clean_feedback = normalize_confirmation_feedback(feedback)
 

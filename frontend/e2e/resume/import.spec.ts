@@ -260,8 +260,8 @@ async function startContinuation(page: Page, mode: string) {
 test('首轮确认后续写失败不会同时显示完成', async ({ page }) => {
   const id = await startContinuation(page, 'interrupt')
   await expect(page.getByPlaceholder('Type a message...')).toBeEnabled({ timeout: 15000 })
-  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
   await expect(page.getByText(/Your edit was saved/).first()).toBeVisible()
+  await expect(page.getByText('First role optimization complete')).toHaveCount(0)
   expect(JSON.parse(inspect('read', id)).work_experience[0].highlights).toHaveLength(1)
 })
 
@@ -370,4 +370,26 @@ test('中文界面刷新后拒绝英文修改并用短回复继续', async ({ pa
   await send.click()
   await expect(page.getByText('Still in English.', { exact: true }).first()).toBeVisible()
   expect(Number(inspect('quota', id))).toBe(2)
+})
+
+// 默认只读面试入口使用真实登录和空库，失效链接不能显示历史内容或触发写入。
+test('面试历史从失效链接返回空列表', async ({ page }) => {
+  test.setTimeout(90000)
+  const writes: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/interviews') &&
+        !['GET', 'OPTIONS'].includes(request.method())) writes.push(request.method())
+  })
+  await registerUser(page, uniqueEmail('archive'))
+  await expect(page.getByRole('button', { name: '上传简历', exact: true })).toBeVisible({ timeout: 25000 })
+  await page.goto('/zh/interviews')
+  await expect(page.getByText('暂无记录')).toBeVisible()
+  const missing = page.waitForResponse(r => r.url().endsWith('/api/interviews/999999') && r.request().method() === 'GET')
+  await page.goto('/zh/interviews?session=999999')
+  expect((await missing).status()).toBe(404)
+  await expect(page.getByText('无法读取记录，请刷新重试。')).toBeVisible()
+  await expect(page.locator('main section, main pre')).toHaveCount(0)
+  await page.goBack()
+  await expect(page.getByText('暂无记录')).toBeVisible()
+  expect(writes).toEqual([])
 })

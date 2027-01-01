@@ -2,7 +2,9 @@ name: Resume model evaluation
 on:
   pull_request:
     branches: [main]
-    paths: &inputs
+  push:
+    branches: [main]
+    paths:
       - "backend/app/services/interview/**"
       - "backend/app/services/processing/**"
       - "backend/tests/test_api_e2e.py"
@@ -18,9 +20,6 @@ on:
       - 'backend/.env.example'
       - 'eval/**'
       - '.github/workflows/resume-eval.yml'
-  push:
-    branches: [main]
-    paths: *inputs
   workflow_dispatch:
     inputs:
       live:

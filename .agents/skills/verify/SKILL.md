@@ -1,30 +1,30 @@
 ---
 name: verify
-description: ChatResume 所有功能变更提交或交付前，以及用户要求验收或复现问题时使用。
+description: ChatResume 功能变更提交或交付前，以及验收或复现问题时使用。按实际入口验证正常、失败和恢复。
 ---
 
-先核对当前功能开关，写出本次改动的用户入口、操作和预期结果。在独立 Linux 工作树使用合成数据和隔离库，禁止访问真实用户数据。
+先读 [功能地图](features/README.md) 和所有受影响的卡，写下入口、开关、预期结果和需要的证据。没有对应卡时按实际入口补验。
 
-首次准备使用 CI 的 Python 3.11、uv、Node 和 Chromium。依赖已按锁文件安装时直接跳到验证命令。不要复制本地 .env 或生产配置。
+## Launch / Doctor
+
+在独立 Linux 工作树根目录使用 Python 3.11、Node 24。不要带入 .env、生产数据、密钥或个人会话。首次运行前安装锁定依赖。
 
 ```sh
 uv sync --project backend --python 3.11 --locked --extra dev
 (cd frontend && npm ci && npx playwright install --with-deps --only-shell chromium)
-```
-
-从仓库根目录运行基础回归，核对退出码和末行私有 summary.json 中的每条流程。
-
-```sh
+git rev-parse HEAD
+git status --short
 backend/.venv/bin/python .agents/skills/verify/verify.py
 ```
 
-脚本启动 Next.js、FastAPI 和临时 SQLite，使用本地模型 fixture。四条浏览器路径覆盖简历确认、拒绝、并发冲突和续写失败。离线 Eval 和 OpenEvals 接口测试不评价真实模型质量。
+核对 summary.json 的 commit 和目标 SHA。未提交时附差异摘要，提交后重验。脚本检查端口和配置，重新构建 Next.js，并通过 `frontend/e2e/resume/run.sh` 启动 127.0.0.1 的前端 13000 和 FastAPI 18080。确认健康检查、注册页、临时 SQLite 迁移和合成账号登录均成功。端口占用时查明实例或等待释放，禁止复用未知服务。脚本使用本地模型和邮件替身。
 
-## 验证本次改动
+## Drive
 
-1. 自行启动包含改动的应用，从用户实际使用的入口完成正常流程。页面用浏览器操作，纯 API 用真实服务请求。检查可见结果，涉及保存时再刷新或回读核对。
-2. 主动尝试至少一个相关边界，如中途取消、重复操作或状态冲突，检查失败提示、数据和恢复路径。例如在默认面试历史页打开记录，再访问不存在的记录，确认提示读取失败、不显示上一条回答，返回有效记录后可恢复。
-3. 已有路径覆盖时直接复用。缺失时用 Playwright 或手动操作补验，不能仅凭固定四项或单测通过。`frontend/e2e/interview-session.spec.ts` 需要在隔离构建时设置 `NEXT_PUBLIC_INTERVIEWS_ENABLED=true`，它模拟了 API，不能证明默认历史页或真实落库行为。
-4. 失败时保留首次结果，修复并补回归，重跑原入口、边界和相关测试。失败、缺测或跳过均不能标为通过。
+从用户实际入口走通正常路径，再主动触发至少一个相关边界并验证恢复。页面用浏览器，纯 API 用服务请求。保存后刷新、回读或核对下载内容。四条默认路径或单测漏掉本次行为时，必须另跑卡片命令或补充操作。失败保留首次结果，修复并补回归，重跑原路径、边界和相关测试。
 
-交付时分别记录正常和边界场景的预期与实测、命令、退出码、模拟项和未覆盖范围。仅分享脱敏摘要，禁止上传原始日志、浏览器轨迹或数据库。未经明确授权和预算不得调用计费模型，参见 docs/agent-eval.md。发布前仍须通过完整 CI。
+## Evidence / Cleanup
+
+保留末行指向的私有 summary.json 和脱敏记录（SHA、实例、开关、模拟项、命令与退出码、操作、预期和实际 DOM、请求状态或回读结果）。关联同 SHA 的 CI 作业；无断言、漏跑或跳过不能算通过。按地图区分 FAIL 和 BLOCKED。不要公开原文、凭据、截图、轨迹或数据库。
+
+脚本退出时停止自己启动的服务并清理临时库和上传。手动启动的实例按 PID 回收，确认端口释放，保留摘要和失败证据。

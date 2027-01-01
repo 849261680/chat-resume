@@ -1,0 +1,4 @@
+case,blind,arm,seconds,usd,offered,kept
+S01,X,original,0,0,,
+S01,Y,single,4,0.01,2,1
+S01,Z,agent,15,0.04,2,2

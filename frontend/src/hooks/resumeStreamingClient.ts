@@ -38,6 +38,7 @@ export interface ResumePendingConfirmation {
 }
 
 interface PendingConfirmationResponse {
+  failure?: { code?: string; message?: string }
   conversation_locale?: string
   session_id?: string | null
   pending_action?: ResumePendingConfirmation['action'] | null
@@ -50,6 +51,9 @@ export interface ResumeToolConfirmationResponse {
 }
 
 export class StreamInterruptedError extends Error {}
+
+// Only a persisted server-side timeout proves that the edit did not commit.
+export class RecoveryTimeout extends Error {}
 
 export class ResumeStreamingHttpError extends Error {
   status: number
@@ -176,6 +180,9 @@ export class ResumeStreamingClient {
     )
     if (!response.ok) return null
     const body = await response.json().catch(() => null) as PendingConfirmationResponse | null
+    if (body?.failure?.code === 'recovery_timeout' && body.failure.message) {
+      throw new RecoveryTimeout(body.failure.message)
+    }
     const action = body?.pending_action
     if (!body?.session_id || !action?.call_id) return null
     return { sessionId: body.session_id, action, language: body.conversation_locale }
@@ -228,6 +235,13 @@ export class ResumeStreamingClient {
       body: JSON.stringify({ session_id: sessionId }),
     })
     if (response.status === 409) throw new ResumeStreamingHttpError(409, 'Confirmation conflict')
+    if (response.status === 504) {
+      const detail = (await response.json().catch(() => null))?.detail
+      if (detail?.code === 'recovery_timeout' && typeof detail.message === 'string') {
+        throw new RecoveryTimeout(detail.message)
+      }
+      throw new ResumeStreamingHttpError(504, 'Resume request timed out')
+    }
     if (!response.ok) {
       const detail = await response.text()
       throw new Error(detail || `恢复 session 失败: ${response.status}`)

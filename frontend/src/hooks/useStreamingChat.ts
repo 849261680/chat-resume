@@ -4,7 +4,7 @@ import { API_BASE_URL } from '@/lib/httpClient'
 import { useLocale, useTranslations } from 'next-intl'
 import { conversationMessages } from './conversationMessages'
 import { commitCompletedStreamMessage } from './streamingCompletion'
-import { ResumeStreamingClient, ResumeStreamingHttpError, StreamInterruptedError } from './resumeStreamingClient'
+import { RecoveryTimeout, ResumeStreamingClient, ResumeStreamingHttpError, StreamInterruptedError } from './resumeStreamingClient'
 import { createStreamingUiSession, type StreamingUiSession } from './streamingUiSession'
 import { buildStreamingViewStatePatch } from './streamingViewState'
 import {
@@ -405,13 +405,16 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
 
   // 用于从后端恢复持久化的待确认工具 diff。
   const restorePendingConfirmation = useCallback(async () => {
-    const restored = await uiSession.restorePendingConfirmation(createStreamingClient(), resumeId)
+    const restored = await uiSession.restorePendingConfirmation(createStreamingClient(), resumeId).catch(error => {
+      if (error instanceof RecoveryTimeout && !uiSession.isStreamingLocked()) onError?.(error.message)
+      return null
+    })
     if (!restored) return
     if (restored.language) conversation.current = restored.language
     setSessionId(restored.sessionId)
     setIsStreaming(true)
     setStreamEvents([restored.event])
-  }, [apiBaseUrl, resumeId, t, uiSession])
+  }, [apiBaseUrl, resumeId, t, uiSession, onError])
 
   // 用于处理confirm工具。
   const confirmTool = async (
@@ -427,6 +430,10 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       source,
       feedback,
     }).catch(error => {
+      if (error instanceof RecoveryTimeout && sid === uiSession.sessionId()) {
+        onError?.(error.message)
+        return { status: 'recovery_timeout' as const }
+      }
       const conflict = error instanceof ResumeStreamingHttpError && error.status === 409
       onError?.(messages()[conflict ? 'confirmationConflict' : 'confirmationFailed'])
       return null
@@ -440,8 +447,8 @@ export function useStreamingChat(resumeId: number, options: StreamingChatOptions
       await sendStreamingMessage('', [], false, sid)
       return
     }
-    if (result.status === 'resumable') {
-      if (result.resumeContent) onResumeUpdate?.(result.resumeContent)
+    if (result.status === 'resumable' || result.status === 'recovery_timeout') {
+      if (result.status === 'resumable' && result.resumeContent) onResumeUpdate?.(result.resumeContent)
       setStreamEvents([])
       setIsStreaming(false)
       setCurrentStreamingMessage('')

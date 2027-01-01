@@ -129,18 +129,15 @@ jobs:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/restart.json
         run: |
           bash e2e/resume/run.sh --restart-api --forbid-only --retries=0 --reporter=json
-          node <<'JS'
-          const assert = require('node:assert/strict')
-          const { stats, suites } = require(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE)
-          const specs = suites.flatMap(suite => suite.specs)
-          assert.equal(stats.expected, 2)
-          assert.equal(stats.skipped + stats.flaky + stats.unexpected, 0)
-          assert.equal(new Set(specs.map(spec => spec.title)).size, 2)
-          for (const spec of specs) {
-            assert.deepEqual(spec.tests.map(t => t.projectName), ['chromium'])
-            assert.deepEqual(spec.tests[0].results.map(r => r.status), ['passed'])
-          }
-          JS
+          node e2e/resume/check-report.cjs 2
+
+      - name: Verify PostgreSQL recovery and concurrent decisions
+        timeout-minutes: 6
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/recovery.json
+        run: |
+          bash e2e/resume/run.sh --fault-api --forbid-only --retries=0 --reporter=json
+          node e2e/resume/check-report.cjs 4
 
       - name: Keep browser evidence on failure
         if: failure()

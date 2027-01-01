@@ -37,4 +37,4 @@
 
 - 每次进行一次修改后都要告诉用户如何验收并检查改动后的正确性
 
-- 修改简历上传、对话或保存链路后，按 `.agents/skills/verify/SKILL.md` 验收并报告结果。
+- 所有功能变更在提交或交付前，由开发 Agent 按 `.agents/skills/verify/SKILL.md` 自行验证实际用户入口和至少一个相关边界场景。

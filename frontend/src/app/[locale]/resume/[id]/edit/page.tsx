@@ -198,6 +198,7 @@ export default function ResumeEditPage() {
     editorSections,
     fetchResume,
     performAutoSave,
+    ensureSaved,
     handleLayoutConfigChange,
     handleSmartFitHeaderClick,
     handleExportPDF,
@@ -402,6 +403,12 @@ export default function ResumeEditPage() {
 
   return (
     <div className="flex h-dvh flex-col print:h-auto" style={{ backgroundColor: '#ffffff' }}>
+      {autoSaveStatus === 'error' && (
+        <div role="alert" className="bg-amber-50 p-3 text-sm text-amber-950 print:hidden">
+          {t('autoSaveError')}
+          <button className="ml-3 font-semibold underline" onClick={() => void ensureSaved()}>{t('retrySave')}</button>
+        </div>
+      )}
       {autoSaveStatus === 'conflict' && (
         <div role="alert" className="bg-amber-50 p-3 text-sm text-amber-950 print:hidden">
           {t('saveConflict')}
@@ -423,6 +430,11 @@ export default function ResumeEditPage() {
             <div className="flex items-center gap-3 sm:pr-8">
               <Link
                 href="/dashboard"
+                onNavigate={async event => {
+                  // 站内跳转不会触发 beforeunload，先取消默认跳转再等待保存。
+                  event.preventDefault()
+                  if (await ensureSaved()) router.push('/dashboard')
+                }}
                 className="flex items-center p-2 transition-colors"
                 style={{ borderRadius: '56px', color: '#0a0b0d' }}
                 title={t('back')}

@@ -29,6 +29,7 @@ const {
   loadLayoutConfig,
   moveResumeModule,
   saveLayoutConfig,
+  saveLayoutConfigToServer,
   setResumeLayoutDensity,
   setResumeTemplateStyle,
   toggleResumeModuleVisibility,
@@ -171,4 +172,53 @@ test('resume layout module translations cover every module id', async () => {
       )
     }
   }
+})
+
+// 旧请求返回时，下次编辑可能还在 800ms 的防抖窗口内。
+test('an old response preserves the newer unsent layout and dirty flag', async t => {
+  installLocalStorageMock()
+  const response = Promise.withResolvers()
+  t.mock.method(globalThis, 'fetch', () => response.promise)
+  const first = saveLayoutConfigToServer(102, deserializeLayoutConfig({ spacingScale: 1 }))
+  saveLayoutConfig(102, deserializeLayoutConfig({ spacingScale: 0.8 }), { dirty: true })
+  response.resolve({ ok: true })
+  await first
+  assert.equal(loadLayoutConfig(102).spacingScale, 0.8)
+  assert.equal(isLayoutConfigDirty(102), true)
+})
+
+// 同份简历按顺序写入，其他简历无需等待；离开时的请求保留 keepalive。
+test('layout saves run sequentially per resume and preserve keepalive', async t => {
+  installLocalStorageMock()
+  const response = Promise.withResolvers()
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([JSON.parse(options.body).spacingScale, options.keepalive])
+    return requests.length === 1 ? response.promise : { ok: true }
+  })
+  const first = saveLayoutConfigToServer(103, deserializeLayoutConfig({ spacingScale: 1 }))
+  const superseded = saveLayoutConfigToServer(103, deserializeLayoutConfig({ spacingScale: 0.9 }))
+  const last = saveLayoutConfigToServer(103, deserializeLayoutConfig({ spacingScale: 0.8 }), { keepalive: true })
+  await saveLayoutConfigToServer(104, deserializeLayoutConfig({ spacingScale: 1.2 }))
+  assert.deepEqual(requests, [[1, undefined], [1.2, undefined]])
+  response.resolve({ ok: true })
+  await Promise.all([first, superseded, last])
+  assert.deepEqual(requests, [[1, undefined], [1.2, undefined], [0.8, true]])
+  assert.equal(loadLayoutConfig(103).spacingScale, 0.8)
+  assert.equal(isLayoutConfigDirty(103), false)
+})
+
+// 网络异常与 HTTP 失败均应保留缓存以便下次进入编辑页重试。
+test('failed layout writes keep the latest edit retryable', async t => {
+  installLocalStorageMock()
+  const request = t.mock.method(globalThis, 'fetch', async () => ({ ok: true }))
+  request.mock.mockImplementationOnce(async () => { throw new TypeError('offline') }, 0)
+  request.mock.mockImplementationOnce(async () => ({ ok: false }), 1)
+  await saveLayoutConfigToServer(105, deserializeLayoutConfig({ spacingScale: 0.9 }))
+  assert.equal(isLayoutConfigDirty(105), true)
+  await saveLayoutConfigToServer(105, loadLayoutConfig(105))
+  assert.equal(isLayoutConfigDirty(105), true)
+  await saveLayoutConfigToServer(105, loadLayoutConfig(105))
+  assert.equal(isLayoutConfigDirty(105), false)
+  assert.equal(loadLayoutConfig(105).spacingScale, 0.9)
 })

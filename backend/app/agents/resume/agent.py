@@ -17,7 +17,7 @@ from app.tools.resume.registry import (
 from app.types.stream import ResumeStreamEvent
 
 from .candidate_profile import load_candidate_profile_context
-from .prompt_context import build_resume_prompt_context, strip_redundant_fields
+from .prompt_context import build_resume_prompt_context
 from .runtime import ResumeAgentRuntime
 from .stream_events import normalize_resume_stream_payload
 
@@ -91,7 +91,7 @@ class ResumeAgent:
         )
         return {
             "content": runtime_result["content"],
-            "qr_images": self._collect_qr_images(runtime_result["tool_calls"]),
+            "qr_images": [],
             "tool_calls": runtime_result["tool_calls"],
             "resume_content": resume_content,
         }
@@ -144,15 +144,6 @@ class ResumeAgent:
                 else None,
             )
 
-    @staticmethod
-    def _strip_redundant_fields(resume_content: Dict[str, Any]) -> Dict[str, Any]:
-        """用于复用精简后的简历上下文，减少提示词噪音。"""
-        return strip_redundant_fields(resume_content)
-
-    def _build_prompt_context(self, context: Dict[str, Any]) -> Dict[str, Any]:
-        """用于生成提示词渲染所需的简历上下文字段。"""
-        return build_resume_prompt_context(context)
-
     def _run_tool(
         self,
         tool_call: Dict[str, Any],
@@ -174,10 +165,6 @@ class ResumeAgent:
                 context=context,
             ),
         )
-
-    def _collect_qr_images(self, tool_calls: List[Dict[str, Any]]) -> List[str]:
-        """用于保留统一扩展点，后续如有二维码结果可在这里汇总。"""
-        return []
 
 
 __all__ = ["ResumeAgent"]

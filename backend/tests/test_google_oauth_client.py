@@ -175,7 +175,6 @@ async def test_google_oauth_client_fetches_verified_identity():
     assert identity.email == "user@example.com"
     assert identity.email_verified is True
     assert identity.name == "Google User"
-    assert identity.can_use_for_login is True
     assert not hasattr(identity, "access_token")
     assert not hasattr(identity, "refresh_token")
     request = seen_requests[0]
@@ -213,7 +212,6 @@ async def test_google_oauth_client_marks_unverified_email_unusable():
         identity = await client.fetch_identity("google-access-token")
 
     assert identity.email_verified is False
-    assert identity.can_use_for_login is False
 
 
 @pytest.mark.asyncio

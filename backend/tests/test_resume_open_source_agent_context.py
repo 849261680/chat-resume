@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from app.agents.resume.session import maybe_compact_resume_context
+import json
+
+from app.agents.resume.prompt_context import build_resume_prompt_context
 from app.tools.resume.registry import (
     RESUME_TOOL_SECTION_ENUMS,
     RESUME_TOOLS_SCHEMA,
@@ -11,8 +13,8 @@ from app.tools.resume.registry import (
 from app.tools.resume.update_bullet_tool import update_bullet
 
 
-def test_compacted_resume_context_keeps_open_source():
-    """用于验证长上下文摘要仍保留开源经历。"""
+def test_resume_prompt_keeps_open_source():
+    """用于验证简历提示词仍保留开源经历。"""
     resume_content = {
         "open_source": [
             {
@@ -30,13 +32,8 @@ def test_compacted_resume_context_keeps_open_source():
         "projects": [{"id": "proj_1", "name": "项目", "highlights": []}],
     }
 
-    compacted = maybe_compact_resume_context(
-        resume_content=resume_content,
-        conversation_history=[{"role": "user", "content": "x" * 20}],
-        threshold_chars=1,
-    )
-
-    snapshot = compacted["resume_snapshot"]
+    context = build_resume_prompt_context({"resume_content": resume_content})
+    snapshot = json.loads(context["resume_json"])
     assert snapshot["open_source"][0]["id"] == "oss_1"
     assert snapshot["open_source"][0]["highlights"][0]["text"].startswith("修复 Agent")
 

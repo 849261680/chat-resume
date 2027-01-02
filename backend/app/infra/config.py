@@ -47,9 +47,6 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./chat_resume.db")
 
-    # Redis
-    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379")
-
     # Security
     SECRET_KEY: str = os.getenv("SECRET_KEY", DEFAULT_SECRET_KEY)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
@@ -143,10 +140,6 @@ class Settings(BaseSettings):
         "OPENROUTER_VISION_FALLBACK_MODELS",
         "google/gemini-2.5-flash",
     )
-    OPENROUTER_JOB_MATCH_MODEL: str = os.getenv(
-        "OPENROUTER_JOB_MATCH_MODEL",
-        os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-v4-pro"),
-    )
     OPENROUTER_CONNECT_TIMEOUT_SECONDS: float = float(
         os.getenv("OPENROUTER_CONNECT_TIMEOUT_SECONDS", "15")
     )
@@ -156,25 +149,9 @@ class Settings(BaseSettings):
     OPENROUTER_WRITE_TIMEOUT_SECONDS: float = float(
         os.getenv("OPENROUTER_WRITE_TIMEOUT_SECONDS", "30")
     )
-    OPENROUTER_FIRST_EVENT_TIMEOUT_SECONDS: float = float(
-        os.getenv("OPENROUTER_FIRST_EVENT_TIMEOUT_SECONDS", "120")
-    )
-    OPENROUTER_FIRST_TOKEN_TIMEOUT_SECONDS: float = float(
-        os.getenv("OPENROUTER_FIRST_TOKEN_TIMEOUT_SECONDS", "0")
-    )
     OPENROUTER_MAX_RETRIES: int = int(os.getenv("OPENROUTER_MAX_RETRIES", "3"))
     OPENROUTER_RETRY_BACKOFF_SECONDS: float = float(
         os.getenv("OPENROUTER_RETRY_BACKOFF_SECONDS", "1")
-    )
-    OPENROUTER_CIRCUIT_BREAKER_ENABLED: bool = (
-        os.getenv("OPENROUTER_CIRCUIT_BREAKER_ENABLED", "true").strip().lower()
-        == "true"
-    )
-    OPENROUTER_CIRCUIT_BREAKER_FAILURE_THRESHOLD: int = int(
-        os.getenv("OPENROUTER_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "3")
-    )
-    OPENROUTER_CIRCUIT_BREAKER_COOLDOWN_SECONDS: float = float(
-        os.getenv("OPENROUTER_CIRCUIT_BREAKER_COOLDOWN_SECONDS", "30")
     )
 
     # 火山引擎端到端实时语音大模型

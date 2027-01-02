@@ -321,7 +321,7 @@ def tool_message(name: str, call_id: str, args: dict[str, Any]) -> AssistantMess
 async def eval_avatar_not_in_prompt() -> EvalResult:
     """用于验证头像不会进入 Agent prompt。"""
     agent = ResumeAgent()
-    prompt_context = agent._build_prompt_context({"resume_content": sample_resume()})
+    prompt_context = agent.definition.prompt_context_builder({"resume_content": sample_resume()})
     resume_json = prompt_context["resume_json"]
     checks = {
         "contains_name": "张三" in resume_json,
@@ -357,7 +357,7 @@ async def eval_reject_diff_keeps_resume_unchanged() -> EvalResult:
     confirmation_queue.put_nowait(False)
     events = []
     async for event in agent.optimize_stream(
-        user_message="优化第一条工作经历",
+        user_message="把第一条工作经历改成优化后台服务维护流程，支撑交付效率提升",
         resume_content=resume,
         conversation_history=[],
         confirmation_queue=confirmation_queue,

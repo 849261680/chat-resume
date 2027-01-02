@@ -63,7 +63,7 @@ Agent 的输出不是“自然语言声称已修改”。只有真实工具调�
 
 只读工具会自动执行：
 
-- `generate_job_match_summary`：生成岗位匹配摘要，返回 `matched_keywords`、`missing_keywords`、`resume_changes`、`fact_gaps` 和 `top_gaps`。
+- `list_job_posts` 和 `read_job_post` 用于查看岗位列表和读取指定岗位的 JD。
 
 修改工具需要用户确认：
 
@@ -203,7 +203,6 @@ DEEPSEEK_THINKING_TYPE=disabled
 OPENROUTER_API_KEY=
 OPENROUTER_API_BASE=https://openrouter.ai/api/v1
 OPENROUTER_MODEL=deepseek/deepseek-v4-pro
-OPENROUTER_JOB_MATCH_MODEL=deepseek/deepseek-v4-pro
 OPENROUTER_RESUME_PARSER_MODEL=deepseek/deepseek-v4-pro
 FRONTEND_URL=http://localhost:3000
 BACKEND_CORS_ORIGINS=http://localhost:3000,https://localhost:3000

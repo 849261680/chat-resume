@@ -177,8 +177,6 @@ def _short_identifier(value: Any, limit: int = 6) -> str:
 
 def _message_label(message: str, extra: dict[str, Any]) -> str:
     """用于处理消息标签。"""
-    if message.startswith("openrouter.stream."):
-        return _openrouter_message_label(message, extra)
     if message == "resume_agent.run.summary":
         return _run_summary_message_label(extra)
     if extra.get("agent_trace") and message.startswith("agent.trace."):
@@ -214,133 +212,6 @@ def _message_label(message: str, extra: dict[str, Any]) -> str:
             f"result={has_result}",
         )
     return message
-
-
-def _openrouter_message_label(message: str, extra: dict[str, Any]) -> str:
-    """用于把 OpenRouter 流式日志压缩成人读主线。"""
-    extra["_compact_text"] = True
-    stage = message.removeprefix("openrouter.stream.")
-    client = _compact_client(extra)
-    elapsed = _compact_ms(extra.get("elapsed_ms"))
-    if stage == "request_started":
-        return _compact_label(
-            "openrouter request",
-            f"client={client}",
-            f"model={extra.get('model', '-')}",
-            f"msgs={extra.get('message_count', '-')}",
-            f"tools={extra.get('tool_count', '-')}",
-            elapsed,
-        )
-    if stage == "headers_received":
-        return _compact_label(
-            "openrouter headers",
-            f"client={client}",
-            f"status={extra.get('status_code', '-')}",
-            elapsed,
-        )
-    if stage in {"first_sse_line", "first_text_delta", "first_tool_delta"}:
-        return _openrouter_first_event_label(stage, client, elapsed, extra)
-    if stage == "pre_delta_line":
-        return _openrouter_pre_delta_label(client, elapsed, extra)
-    if stage == "tool_call_start_emitted_early":
-        return _compact_label(
-            "openrouter tool_start",
-            f"client={client}",
-            f"tool={extra.get('tool', '-')}",
-            f"index={extra.get('tool_index', '-')}",
-            elapsed,
-        )
-    if stage == "finish_reason":
-        return _compact_label(
-            "openrouter finish",
-            f"client={client}",
-            f"reason={extra.get('finish_reason', '-')}",
-            f"tools={extra.get('tool_count', '-')}",
-            elapsed,
-        )
-    if stage == "tool_args_complete":
-        tool = _first_tool_buffer(extra.get("tool_buffers"))
-        return _compact_label(
-            "openrouter tool_args",
-            f"client={client}",
-            f"tool={tool.get('name', '-')}",
-            f"args={tool.get('args_chars', '-')}",
-            f"json={tool.get('args_json_status', '-')}",
-            f"tools={extra.get('tool_count', '-')}",
-            elapsed,
-        )
-    if stage == "tool_call_emitted":
-        return _compact_label(
-            "openrouter tool_emit",
-            f"client={client}",
-            f"tool={extra.get('tool', '-')}",
-            f"keys={extra.get('args_key_count', '-')}",
-            elapsed,
-        )
-    if stage == "done":
-        return _compact_label(
-            "openrouter done",
-            f"client={client}",
-            f"stop={extra.get('stop_reason', '-')}",
-            f"finish={extra.get('finish_reason', '-')}",
-            f"text={extra.get('text_chars', '-')}",
-            f"tools={extra.get('tool_call_count', '-')}",
-            elapsed,
-        )
-    if stage == "error":
-        return _compact_label(
-            "openrouter error",
-            f"client={client}",
-            f"type={extra.get('error_type', '-')}",
-            f"error={_compact_string(extra.get('error'))}",
-            elapsed,
-        )
-    return _compact_label(f"openrouter {stage}", f"client={client}", elapsed)
-
-
-def _openrouter_pre_delta_label(
-    client: str,
-    elapsed: str | None,
-    extra: dict[str, Any],
-) -> str:
-    """用于压缩首有效 delta 前的 OpenRouter 行摘要。"""
-    delta_keys = extra.get("delta_keys")
-    delta_label = ",".join(delta_keys) if isinstance(delta_keys, list) else "-"
-    if not delta_label:
-        delta_label = "-"
-    return _compact_label(
-        "openrouter pre_delta",
-        f"client={client}",
-        f"n={extra.get('line_count', '-')}",
-        f"kind={extra.get('line_kind', '-')}",
-        _compact_ms(extra.get("wait_ms"), label="wait"),
-        f"delta={delta_label}",
-        f"text={extra.get('content_chars', '-')}",
-        f"tools={extra.get('tool_call_count', '-')}",
-        f"args={extra.get('tool_arg_delta_chars', '-')}",
-        f"finish={extra.get('finish_reason', '-')}",
-        elapsed,
-    )
-
-
-def _openrouter_first_event_label(
-    stage: str,
-    client: str,
-    elapsed: str | None,
-    extra: dict[str, Any],
-) -> str:
-    """用于压缩 OpenRouter 首事件日志。"""
-    if stage == "first_sse_line":
-        return _compact_label("openrouter first_sse", f"client={client}", elapsed)
-    if stage == "first_text_delta":
-        return _compact_label(
-            "openrouter first_text",
-            f"client={client}",
-            f"chars={extra.get('text_delta_chars', '-')}",
-            elapsed,
-        )
-    tool_names = _compact_list(extra.get("tool_names"))
-    return _compact_label("openrouter first_tool", f"client={client}", tool_names, elapsed)
 
 
 def _agent_trace_message_label(message: str, extra: dict[str, Any]) -> str | None:
@@ -572,15 +443,6 @@ def _compact_string(value: Any, *, limit: int = 48) -> str:
     return json.dumps(text, ensure_ascii=False, default=str)
 
 
-def _compact_list(value: Any) -> str:
-    """用于输出短列表。"""
-    if not isinstance(value, list):
-        return "items=-"
-    names = ",".join(str(item) for item in value[:3])
-    suffix = ",..." if len(value) > 3 else ""
-    return f"items={names}{suffix}"
-
-
 def _tool_names_label(value: Any) -> str:
     """用于输出工具名列表。"""
     if not isinstance(value, list):
@@ -588,13 +450,6 @@ def _tool_names_label(value: Any) -> str:
     names = ",".join(str(item) for item in value[:5])
     suffix = ",..." if len(value) > 5 else ""
     return f"tools={names}{suffix}"
-
-
-def _first_tool_buffer(value: Any) -> dict[str, Any]:
-    """用于读取第一个工具参数摘要。"""
-    if isinstance(value, list) and value and isinstance(value[0], dict):
-        return value[0]
-    return {}
 
 
 def _tool_input_label(value: Any) -> str:

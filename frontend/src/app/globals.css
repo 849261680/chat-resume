@@ -77,44 +77,6 @@
     color: #ffffff;
   }
 
-  .btn-dark {
-    @apply btn text-white;
-    background-color: #282b31;
-    border: 1px solid #282b31;
-  }
-  .btn-dark:hover:not(:disabled) {
-    background-color: #578bfa;
-    border-color: #578bfa;
-  }
-
-  .btn-outline {
-    @apply btn;
-    background-color: transparent;
-    border: 1px solid #0052ff;
-    color: #0052ff;
-  }
-  .btn-outline:hover:not(:disabled) {
-    background-color: #0052ff;
-    color: #ffffff;
-  }
-
-  .btn-ghost {
-    @apply btn;
-    background-color: transparent;
-    border: 1px solid rgba(91, 97, 110, 0.2);
-    color: #0a0b0d;
-  }
-  .btn-ghost:hover:not(:disabled) {
-    background-color: #eef0f3;
-  }
-
-  .btn-danger {
-    @apply btn bg-red-600 text-white border-red-600;
-  }
-  .btn-danger:hover:not(:disabled) {
-    @apply bg-red-700 border-red-700;
-  }
-
   .btn-lg {
     @apply px-8 py-4 text-lg;
   }
@@ -129,17 +91,6 @@
     background-color: #ffffff;
     border: 1px solid rgba(91, 97, 110, 0.2);
     border-radius: 16px;
-  }
-
-  .card-hover {
-    @apply card transition-all duration-200 hover:shadow-medium;
-  }
-
-  .card-dark {
-    background-color: #282b31;
-    border: 1px solid rgba(91, 97, 110, 0.2);
-    border-radius: 16px;
-    color: #ffffff;
   }
 
   /* Inputs — Coinbase style */
@@ -169,81 +120,6 @@
 
   .label {
     @apply block text-sm font-semibold mb-1.5;
-    color: #0a0b0d;
-  }
-
-  /* Navigation */
-  .nav-link {
-    @apply flex items-center px-3 py-2 text-sm font-semibold transition-colors duration-200;
-    border-radius: 56px;
-  }
-
-  .nav-link-active {
-    @apply nav-link;
-    background-color: #eef0f3;
-    color: #0052ff;
-  }
-
-  .nav-link-inactive {
-    @apply nav-link;
-    color: #0a0b0d;
-  }
-  .nav-link-inactive:hover {
-    background-color: #eef0f3;
-  }
-
-  /* Status badges */
-  .status-success {
-    @apply inline-flex items-center px-3 py-1 text-xs font-semibold;
-    border-radius: 100000px;
-    background-color: #ecfdf5;
-    color: #059669;
-  }
-
-  .status-warning {
-    @apply inline-flex items-center px-3 py-1 text-xs font-semibold;
-    border-radius: 100000px;
-    background-color: #fffbeb;
-    color: #d97706;
-  }
-
-  .status-error {
-    @apply inline-flex items-center px-3 py-1 text-xs font-semibold;
-    border-radius: 100000px;
-    background-color: #fef2f2;
-    color: #dc2626;
-  }
-
-  /* Divider */
-  .divider {
-    border-top: 1px solid rgba(91, 97, 110, 0.15);
-    @apply my-6;
-  }
-
-  /* Skeleton */
-  .loading-skeleton {
-    @apply animate-pulse rounded-xl;
-    background-color: #eef0f3;
-  }
-
-  /* Container */
-  .container-responsive {
-    @apply max-w-7xl mx-auto px-4 sm:px-6 lg:px-8;
-  }
-
-  /* Dark section (alternating) */
-  .section-dark {
-    background-color: #0a0b0d;
-    color: #ffffff;
-  }
-
-  .section-light {
-    background-color: #ffffff;
-    color: #0a0b0d;
-  }
-
-  .section-gray {
-    background-color: #eef0f3;
     color: #0a0b0d;
   }
 
@@ -287,24 +163,6 @@
 }
 
 @layer utilities {
-  .text-ellipsis {
-    @apply truncate;
-  }
-
-  .text-ellipsis-2 {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .text-ellipsis-3 {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
   .hide-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
@@ -312,11 +170,6 @@
 
   .hide-scrollbar::-webkit-scrollbar {
     display: none;
-  }
-
-  /* Coinbase border utility */
-  .border-cb {
-    border: 1px solid rgba(91, 97, 110, 0.2);
   }
 }
 
@@ -416,7 +269,6 @@
 .resume-template-emerald {
   --resume-emerald: #059669;
   --resume-emerald-dark: #047857;
-  --resume-emerald-soft: #ecfdf5;
   --resume-emerald-rule: #e5e7eb;
   --resume-emerald-text: #111827;
   --resume-emerald-muted: #6b7280;

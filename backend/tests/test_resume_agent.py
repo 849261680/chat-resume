@@ -40,7 +40,7 @@ class ResumeAgentPromptContextTests(unittest.TestCase):
     def test_prompt_context_includes_job_application_fields(self):
         """用于验证prompt上下文includes任务applicationfields。"""
         agent = ResumeAgent()
-        context = agent._build_prompt_context(
+        context = agent.definition.prompt_context_builder(
             {
                 "resume_content": {
                     "job_application": {

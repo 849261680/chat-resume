@@ -27,7 +27,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.agents.resume.agent import ResumeAgent  # noqa: E402
 from app.agents.resume.runtime import ResumeAgentRuntime  # noqa: E402
 from app.infra.config import settings  # noqa: E402
-from app.services.llm.chat_service import ChatService  # noqa: E402
+from app.agents.resume.prompt_context import strip_redundant_fields  # noqa: E402
 
 
 class FakeModelResponse:
@@ -290,7 +290,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_strip_redundant_fields_removes_empty_summary(self):
         """用于验证stripredundantfieldsremovesemptysummary。"""
-        cleaned = ResumeAgent._strip_redundant_fields(
+        cleaned = strip_redundant_fields(
             {
                 "personal_info": {"name": "张三"},
                 "summary": {"text": "   "},
@@ -303,7 +303,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_strip_redundant_fields_keeps_summary_when_non_empty(self):
         """用于验证 Agent 简历上下文保留非空个人简介。"""
-        cleaned = ResumeAgent._strip_redundant_fields(
+        cleaned = strip_redundant_fields(
             {
                 "personal_info": {"name": "张三"},
                 "summary": {"text": "有 3 年后端开发经验"},
@@ -1742,62 +1742,6 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(getattr(summary, "elapsed_ms"), 0)
         self.assertTrue(getattr(summary, "success"))
         self.assertEqual(getattr(summary, "error_type"), "-")
-
-
-class ChatServiceChunkParsingTests(unittest.TestCase):
-    def test_extract_sse_data_accepts_data_prefix_without_space(self):
-        """用于验证extractssedataacceptsdataprefixwithoutspace。"""
-        self.assertEqual(
-            ChatService._extract_sse_data('data:{"choices":[{"text":"ok"}]}'),
-            '{"choices":[{"text":"ok"}]}',
-        )
-
-    def test_extract_stream_delta_accepts_message_content(self):
-        """用于验证extractstreamdeltaacceptsmessagecontent。"""
-        chunk = {
-            "choices": [
-                {
-                    "message": {
-                        "content": '{"question":"请介绍你最熟悉的 Agent 项目","question_type":"experience","intent":"评估项目经验"}'
-                    }
-                }
-            ]
-        }
-
-        self.assertEqual(
-            ChatService._extract_stream_delta(chunk),
-            {
-                "content": '{"question":"请介绍你最熟悉的 Agent 项目","question_type":"experience","intent":"评估项目经验"}'
-            },
-        )
-
-    def test_extract_stream_delta_flattens_content_parts(self):
-        """用于验证extractstreamdeltaflattenscontentparts。"""
-        chunk = {
-            "choices": [
-                {
-                    "message": {
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": '{"question":"请介绍你的系统设计思路",',
-                            },
-                            {
-                                "type": "text",
-                                "text": '"question_type":"technical","intent":"评估架构能力"}',
-                            },
-                        ]
-                    }
-                }
-            ]
-        }
-
-        self.assertEqual(
-            ChatService._extract_stream_delta(chunk),
-            {
-                "content": '{"question":"请介绍你的系统设计思路","question_type":"technical","intent":"评估架构能力"}'
-            },
-        )
 
 
 class RuntimePublicApiTests(unittest.TestCase):

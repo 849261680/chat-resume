@@ -49,7 +49,6 @@ class JDOcrService:
                         messages=messages,
                         temperature=0,
                         max_tokens=4000,
-                        stream=False,
                     )
                 break
             except Exception as exc:

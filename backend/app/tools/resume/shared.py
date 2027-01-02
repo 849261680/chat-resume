@@ -139,8 +139,6 @@ def find_item(
         (i for i, item in enumerate(items) if str(item.get("id")) == str(item_id)),
         None,
     )
-    if idx is None:
-        return items, None
     return items, idx
 
 

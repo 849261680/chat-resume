@@ -122,10 +122,3 @@ example/
 .playwright-cli/
 .vercel
 .gc/
-.dolt/
-.beads-credential-key
-.beads/*
-!.beads/issues.jsonl
-
-# bv (beads viewer) local config and caches
-.bv/

@@ -86,41 +86,6 @@ class AIResumeParser:
             raise ValueError("RESUME_PARSER_PROVIDER 仅支持 deepseek 或 openrouter")
         self.max_retries = 3
 
-    def parse_resume_text(self, text: str) -> Dict[str, Any]:
-        """解析简历文本并结构化 - 主入口方法"""
-        try:
-            # 检查是否已有运行中的事件循环
-            try:
-                loop = asyncio.get_running_loop()
-                # 如果有运行中的循环，使用同步方式调用
-                import concurrent.futures
-
-                with concurrent.futures.ThreadPoolExecutor() as executor:
-                    future = executor.submit(self._run_async_parse, text)
-                    result = future.result()
-                return result
-            except RuntimeError:
-                # 没有运行中的循环，创建新的
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                result = loop.run_until_complete(self._parse_with_ai(text))
-                loop.close()
-                return result
-        except Exception as e:
-            logger.error(f"AI解析失败: {e}")
-            # 如果AI解析失败，返回基础结构
-            return self._create_fallback_result(text)
-
-    def _run_async_parse(self, text: str) -> Dict[str, Any]:
-        """在新线程中运行异步解析"""
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            result = loop.run_until_complete(self._parse_with_ai(text))
-            return result
-        finally:
-            loop.close()
-
     async def parse_resume_text_async(self, text: str) -> Dict[str, Any]:
         """异步解析简历文本 - 用于FastAPI异步接口"""
         try:

@@ -7,7 +7,7 @@ import logging
 import re
 import sys
 import traceback
-from datetime import datetime, timezone
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,49 +95,6 @@ def _context_defaults() -> dict[str, str]:
         "tool_call_id": context["tool_call_id"] or "-",
         "client_request_id": context["client_request_id"] or "-",
     }
-
-
-class JsonFormatter(logging.Formatter):
-    def _sanitize(self, value: Any) -> Any:
-        """用于处理sanitize。"""
-        return _sanitize(value)
-
-    def format(self, record: logging.LogRecord) -> str:
-        """用于处理format。"""
-        context = _context_defaults()
-        payload: dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": self._sanitize(record.getMessage()),
-            "request_id": getattr(record, "request_id", context["request_id"]),
-            "session_id": getattr(record, "session_id", context["session_id"]),
-            "tool_call_id": getattr(
-                record,
-                "tool_call_id",
-                context["tool_call_id"],
-            ),
-            "client_request_id": getattr(
-                record,
-                "client_request_id",
-                context["client_request_id"],
-            ),
-        }
-        for key, value in record.__dict__.items():
-            if (
-                key.startswith("_")
-                or key in payload
-                or key in _STANDARD_LOG_RECORD_KEYS
-            ):
-                continue
-            payload[key] = (
-                "[REDACTED]"
-                if _SENSITIVE_KEYS.search(str(key))
-                else self._sanitize(value)
-            )
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
-        return json.dumps(payload, ensure_ascii=False)
 
 
 class InterceptHandler(logging.Handler):

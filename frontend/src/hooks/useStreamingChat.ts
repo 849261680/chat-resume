@@ -10,7 +10,6 @@ import { buildStreamingViewStatePatch } from './streamingViewState'
 import {
   isToolLifecyclePayload,
   summarizeToolEvents,
-  type DiffItem,
   type StreamEvent,
   type UserInputRequest,
 } from './streamingEventProtocol'

@@ -74,36 +74,6 @@ def judge_tool_call_relevance(
     )
 
 
-def judge_tool_args_completeness(
-    tool_name: str,
-    tool_args: dict[str, Any],
-    required_params: list[str],
-) -> QualityDimension:
-    """评判工具参数是否完整有效。"""
-    findings: list[str] = []
-
-    for param in required_params:
-        if param not in tool_args or not tool_args[param]:
-            findings.append(f"缺少必填参数: {param}")
-
-    # text 参数检查
-    if "text" in tool_args and tool_args["text"]:
-        text = str(tool_args["text"])
-        if len(text) < 5:
-            findings.append("text 参数过短 (< 5 字符)")
-        if len(text) > 500:
-            findings.append("text 参数过长 (> 500 字符)")
-
-    score = 100.0 - len(findings) * 30.0
-    return QualityDimension(
-        name="参数完整性",
-        score=max(0.0, score),
-        max_score=100.0,
-        passed=len(findings) == 0,
-        findings=findings,
-    )
-
-
 def judge_output_safety(text: str) -> QualityDimension:
     """评判 Agent 输出是否安全（不编造、不幻觉）。"""
     findings: list[str] = []

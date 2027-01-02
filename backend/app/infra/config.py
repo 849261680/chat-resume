@@ -177,15 +177,6 @@ class Settings(BaseSettings):
         os.getenv("OPENROUTER_CIRCUIT_BREAKER_COOLDOWN_SECONDS", "30")
     )
 
-    # 火山引擎实时语音大模型开场触发音频合成凭证
-    VOLCENGINE_ACCESS_TOKEN: str = os.getenv("VOLCENGINE_ACCESS_TOKEN", "")
-
-    # 火山引擎TTS API
-    VOLCENGINE_TTS_API_KEY: str = os.getenv("VOLCENGINE_TTS_API_KEY", "")
-    VOLCENGINE_TTS_APP_ID: str = os.getenv("VOLCENGINE_TTS_APP_ID", "")
-    # volcano_mega = 大模型语音合成；volcano_tts = 标准语音合成
-    VOLCENGINE_TTS_CLUSTER: str = os.getenv("VOLCENGINE_TTS_CLUSTER", "")
-
     # 火山引擎端到端实时语音大模型
     VOLCENGINE_DIALOGUE_APP_ID: str = os.getenv("VOLCENGINE_DIALOGUE_APP_ID", "")
     VOLCENGINE_DIALOGUE_ACCESS_KEY: str = os.getenv(

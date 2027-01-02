@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 import math
@@ -15,7 +14,6 @@ import time
 import uuid
 from typing import Any, Callable, Dict, Optional
 
-import httpx
 import websockets
 
 from app.infra.config import settings
@@ -31,10 +29,8 @@ CLIENT_FULL_REQUEST = 0b0001
 CLIENT_AUDIO_ONLY_REQUEST = 0b0010
 SERVER_FULL_RESPONSE = 0b1001
 SERVER_AUDIO_ONLY_RESPONSE = 0b1011
-SERVER_ERROR_RESPONSE = 0b1111
 
 # message_type_specific_flags
-NO_SEQUENCE = 0b0000
 MSG_WITH_EVENT = 0b0100
 
 # serialization_method
@@ -60,10 +56,7 @@ EVENT_CONNECTION_FINISHED = 52
 EVENT_SESSION_STARTED = 150
 EVENT_SESSION_FINISHED = 152
 EVENT_SESSION_FAILED = 153
-EVENT_TTS_SENTENCE_START = 350
-EVENT_TTS_SENTENCE_END = 351
 EVENT_TTS_RESPONSE = 352
-EVENT_TTS_ENDED = 359
 EVENT_ASR_INFO = 450
 EVENT_ASR_RESPONSE = 451
 EVENT_ASR_ENDED = 459
@@ -71,8 +64,6 @@ EVENT_CHAT_RESPONSE = 550
 EVENT_CHAT_ENDED = 559
 
 # 音频参数
-SEND_SAMPLE_RATE = 16000
-SEND_CHUNK_FRAMES = 1600  # 100ms @ 16kHz
 RECV_SAMPLE_RATE = 24000
 VOICE_PEAK_THRESHOLD = 800
 
@@ -401,178 +392,6 @@ def _extract_is_final(data: Dict[str, Any]) -> bool:
         if isinstance(nested, dict) and isinstance(nested.get("is_final"), bool):
             return nested["is_final"]
     return False
-
-
-# ── 开场白 TTS ───────────────────────────────────────────
-
-
-async def _synthesize_greeting_pcm(text: str, speaker_id: str = "") -> Optional[bytes]:
-    """用火山引擎 TTS HTTP API 把开场白合成为 PCM s16le 24kHz mono 字节流。
-
-    使用与实时对话相同的 speaker_id，确保声音一致。
-    """
-    tts_api_key = settings.VOLCENGINE_TTS_API_KEY
-    tts_app_id  = settings.VOLCENGINE_TTS_APP_ID
-    if not (tts_api_key and tts_app_id):
-        logger.warning(
-            "Volcengine TTS not configured: TTS_APP_ID=%r TTS_API_KEY=%s",
-            tts_app_id or "(empty)",
-            "set" if tts_api_key else "(empty)",
-        )
-        return None
-
-    voice_type = speaker_id or "BV700_streaming"
-    # 大模型语音合成用 volcano_mega；标准 TTS 用 volcano_tts
-    cluster = settings.VOLCENGINE_TTS_CLUSTER or "volcano_mega"
-    payload = {
-        "app": {"appid": tts_app_id, "token": tts_api_key, "cluster": cluster},
-        "user": {"uid": "interview-greeting"},
-        "audio": {
-            "voice_type": voice_type,
-            "encoding": "pcm",
-            "sample_rate": RECV_SAMPLE_RATE,
-            "speed_ratio": 1.0,
-            "volume_ratio": 1.0,
-            "pitch_ratio": 1.0,
-        },
-        "request": {
-            "reqid": str(uuid.uuid4()),
-            "text": text,
-            "text_type": "plain",
-            "operation": "query",
-        },
-    }
-    headers = {
-        "Authorization": f"Bearer;{tts_api_key}",
-        "Content-Type": "application/json",
-    }
-    logger.info(
-        "Greeting TTS request: appid=%s cluster=%s voice=%s text_len=%d",
-        tts_app_id, cluster, voice_type, len(text),
-    )
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                "https://openspeech.bytedance.com/api/v1/tts",
-                json=payload,
-                headers=headers,
-            )
-            logger.info(
-                "volcengine.greeting_tts.response",
-                extra={
-                    "http_status": resp.status_code,
-                    "content_type": resp.headers.get("content-type", ""),
-                    "response_chars": len(resp.text or ""),
-                },
-            )
-            resp.raise_for_status()
-            body = resp.json()
-            code = body.get("code")
-            if code != 3000:
-                logger.warning(
-                    "volcengine.greeting_tts.error",
-                    extra={"provider_code": code},
-                )
-                return None
-            audio_b64 = body.get("data")
-            if not audio_b64:
-                logger.warning("Volcengine TTS: missing data field in response")
-                return None
-            pcm = base64.b64decode(audio_b64)
-            logger.info("Greeting TTS success: %d PCM bytes", len(pcm))
-            return pcm
-    except httpx.HTTPStatusError as exc:
-        logger.warning(
-            "volcengine.greeting_tts.http_error",
-            extra={"http_status": exc.response.status_code},
-        )
-    except Exception as exc:
-        logger.warning("Greeting TTS failed: %s", exc)
-    return None
-
-
-async def _synthesize_trigger_pcm_with_dialogue_creds() -> Optional[bytes]:
-    """用豆包实时对话 APP 的凭证调大模型语音合成，合成 16kHz PCM 触发词。
-
-    大模型语音合成使用 X-Api-* 头部认证，与实时对话同一套 APP 凭证。
-    输出 16kHz s16le mono PCM，可直接作为音频帧发给实时对话 session。
-    """
-    app_id = settings.VOLCENGINE_DIALOGUE_APP_ID
-    # app.token 用通用 Access Token（控制台"服务接口认证信息"里的 Access Token）
-    token = settings.VOLCENGINE_ACCESS_TOKEN
-    if not (app_id and token):
-        logger.warning(
-            "Trigger TTS: VOLCENGINE_DIALOGUE_APP_ID=%r VOLCENGINE_ACCESS_TOKEN=%s",
-            app_id or "(empty)",
-            "set" if token else "(empty)",
-        )
-        return None
-
-    speaker_id = settings.VOLCENGINE_DIALOGUE_SPEAKER_ID or "BV700_streaming"
-    cluster = settings.VOLCENGINE_TTS_CLUSTER or "volcano_mega"
-    payload = {
-        "app": {"appid": app_id, "token": token, "cluster": cluster},
-        "user": {"uid": "interview-trigger"},
-        "audio": {
-            "voice_type": speaker_id,
-            "encoding": "pcm",
-            "sample_rate": SEND_SAMPLE_RATE,   # 16kHz，匹配豆包实时对话输入格式
-            "speed_ratio": 1.0,
-            "volume_ratio": 1.0,
-            "pitch_ratio": 1.0,
-        },
-        "request": {
-            "reqid": str(uuid.uuid4()),
-            "text": "你好",
-            "text_type": "plain",
-            "operation": "query",
-        },
-    }
-    headers = {
-        "Authorization": f"Bearer;{token}",
-        "Content-Type": "application/json",
-    }
-    logger.info(
-        "volcengine.trigger_tts.request",
-        extra={"cluster": cluster, "voice_configured": bool(speaker_id)},
-    )
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                "https://openspeech.bytedance.com/api/v1/tts",
-                json=payload,
-                headers=headers,
-            )
-            logger.info(
-                "volcengine.trigger_tts.response",
-                extra={
-                    "http_status": resp.status_code,
-                    "response_chars": len(resp.text or ""),
-                },
-            )
-            resp.raise_for_status()
-            body = resp.json()
-            code = body.get("code")
-            if code != 3000:
-                logger.warning(
-                    "volcengine.trigger_tts.error",
-                    extra={"provider_code": code},
-                )
-                return None
-            audio_b64 = body.get("data")
-            if not audio_b64:
-                return None
-            pcm = base64.b64decode(audio_b64)
-            logger.info("Trigger TTS success: %d PCM bytes @ 16kHz", len(pcm))
-            return pcm
-    except httpx.HTTPStatusError as exc:
-        logger.warning(
-            "volcengine.trigger_tts.http_error",
-            extra={"http_status": exc.response.status_code},
-        )
-    except Exception as exc:
-        logger.warning("Trigger TTS failed: %s", exc)
-    return None
 
 
 # ── 服务类 ────────────────────────────────────────────────

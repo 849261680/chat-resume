@@ -7,8 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useSearchParams } from 'next/navigation'
 import { useRouter } from '@/i18n/navigation'
 import { useAuth } from '@/lib/auth'
-import { resumeApi, type Resume } from '@/lib/api'
-import { formatApiErrorMessage } from '@/lib/apiErrors'
+import type { Resume } from '@/lib/api'
 import { Link } from '@/i18n/navigation'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
@@ -16,7 +15,6 @@ import {
   ArrowDownTrayIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  PlayCircleIcon,
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline'
@@ -34,7 +32,7 @@ import ProjectsEditor from '@/components/editor/ProjectsEditor'
 import ResumePreview from '@/components/preview/ResumePreview'
 import ResumeLayoutControls from '@/components/preview/ResumeLayoutControls'
 import MarkdownMessage from '@/components/ui/MarkdownMessage'
-import type { ChatMessage, StreamEvent } from '@/hooks/useStreamingChat'
+import type { ChatMessage } from '@/hooks/useStreamingChat'
 import { usePanelLayout } from '@/hooks/usePanelLayout'
 import { useResumeChatPanel } from '@/hooks/useResumeChatPanel'
 import { useResumeEditor } from '@/hooks/useResumeEditor'
@@ -156,7 +154,6 @@ export default function ResumeEditPage() {
   const previewPanelRef = useRef<HTMLDivElement>(null)
   const agentPanelRef = useRef<HTMLDivElement>(null)
   const t = useTranslations('resume.editor')
-  const common = useTranslations('common')
 
   const routeResumeId = getResumeIdParam(params?.id)
   const hasValidResumeId = isValidResumeIdParam(routeResumeId)

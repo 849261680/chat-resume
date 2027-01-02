@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .document import ITEM_FIELD_WHITELIST, add_resume_item_to_document
+from .document import add_resume_item_to_document
 
 
 def add_resume_item(

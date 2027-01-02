@@ -4,8 +4,6 @@ export interface ResumeBullet {
   text: string
 }
 
-export type ResumeHighlight = ResumeBullet
-
 interface ResumeLink {
   id?: string
   label: string

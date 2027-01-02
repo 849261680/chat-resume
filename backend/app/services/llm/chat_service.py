@@ -187,63 +187,6 @@ class ChatService:
         except Exception as e:
             raise Exception(f"AI服务请求异常: {str(e)}")
 
-    async def chat_completion_stream_deltas(
-        self,
-        messages: List[Dict[str, Any]],
-        temperature: float = 0.7,
-        max_tokens: Optional[int] = None,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        system_prompt: Optional[str] = None,
-    ) -> AsyncGenerator[Dict[str, Any], None]:
-        """流式聊天，产出解析后的 delta 对象（同时支持 content 和 tool_calls）"""
-        import json as _json
-
-        if system_prompt:
-            if not messages or messages[0].get("role") != "system":
-                messages = [{"role": "system", "content": system_prompt}] + messages
-
-        payload = self._build_payload(
-            messages, temperature, max_tokens, stream=True, tools=tools
-        )
-        url = self._get_endpoint_url()
-        emitted_any_delta = False
-
-        try:
-            async with self.client.stream(
-                "POST", url, json=payload, headers=self.headers, timeout=self.timeout
-            ) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    data = self._extract_sse_data(line)
-                    if data is None:
-                        continue
-                    if data == "[DONE]":
-                        break
-                    try:
-                        chunk = _json.loads(data)
-                        delta = self._extract_stream_delta(chunk)
-                        if delta:
-                            emitted_any_delta = True
-                            yield delta
-                    except (KeyError, IndexError, _json.JSONDecodeError):
-                        continue
-                if not emitted_any_delta:
-                    logger.warning(
-                        (
-                            "%s stream completed without usable deltas "
-                            "model=%s payload_size=%s"
-                        ),
-                        self.provider_name,
-                        self.model,
-                        len(_json.dumps(payload, ensure_ascii=False)),
-                    )
-        except httpx.HTTPStatusError as e:
-            raise Exception(
-                f"AI服务请求失败: {e.response.status_code} - {e.response.text}"
-            )
-        except Exception as e:
-            raise Exception(f"AI服务请求异常: {str(e)}")
-
     @classmethod
     def _extract_stream_delta(cls, chunk: Dict[str, Any]) -> Dict[str, Any]:
         """兼容不同 provider 的流式 chunk 结构。"""

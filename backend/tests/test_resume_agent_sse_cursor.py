@@ -105,6 +105,52 @@ class ResumeAgentSseStreamServiceTests(unittest.IsolatedAsyncioTestCase):
         """用于清理流式服务测试数据。"""
         self.db.close()
 
+    async def test_text_flushes_during_provider_pause(self):
+        """A pending fragment must become visible without another upstream event."""
+        from contextlib import aclosing
+        from app.agents.resume.harness import _text_blocks
+        from app.agents.resume.stream_events import text_delta_event
+
+        async def paused():
+            """Emit two fragments and then wait for cancellation."""
+            yield text_delta_event(content="首")
+            yield text_delta_event(content="尾")
+            await asyncio.Event().wait()
+
+        async with aclosing(_text_blocks(paused())) as blocks:
+            self.assertEqual((await anext(blocks))["content"], "首")
+            tail = await asyncio.wait_for(anext(blocks), 1)
+            self.assertEqual(tail["content"], "尾")
+
+    async def test_text_burst_is_durable_without_per_delta_transactions(self):
+        """Replay every character from committed blocks even across a tool boundary."""
+        from sqlalchemy import event
+        from app.agents.resume.stream_events import text_delta_event
+
+        class Burst(FakeResumeAgent):
+            """Emit consecutive text with a non-text boundary."""
+            async def optimize_stream(self, **kwargs):
+                """Simulate provider chunks."""
+                for i in range(100):
+                    if i == 50:
+                        yield {"event_type": "planning", "display_message": "plan"}
+                    yield text_delta_event(content="字")
+
+        commits = []
+        event.listen(self.db.get_bind(), "commit", lambda conn: commits.append(1))
+        request = ResumeAgentStreamInput(message="优化", resume_id=self.resume.id,
+                                         user_id=self.user.id, request_id=None)
+        with patch("app.services.agent.resume_agent_stream_service.ResumeAgent", return_value=Burst()):
+            events = [e async for e in ResumeAgentStreamService(self.db).stream_events(request)]
+        self.assertLess(len(commits), 25)
+        self.assertFalse(self.db.in_transaction())
+        mid = next(i for i, e in enumerate(events) if e.get("display_message") == "plan")
+        self.assertEqual("".join(e.get("content", "") for e in events[:mid]), "字"*50)
+        with self.SessionLocal() as reader:
+            rows = AgentSessionStore(reader).list_stream_events(events[0]["session_id"])
+            self.assertEqual("".join(r.payload.get("content", "") for r in rows), "字"*100)
+            self.assertEqual([r.sequence for r in rows], sorted(set(r.sequence for r in rows)))
+
     async def test_stream_events_are_persisted_with_event_ids(self):
         """用于验证stream事件带eventid并可从日志回放。"""
         service = ResumeAgentStreamService(self.db)

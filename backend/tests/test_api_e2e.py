@@ -2761,6 +2761,11 @@ class TestInterviewSessions:
         assert plan["stages"][1]["name"] == "简历项目深挖"
         assert "高并发" in plan["jd_focus"]
         assert created["session"]["current_turn"] is None
+        receipt = self.client.post(
+            f"/api/interviews/{session_id}/messages?minimal=true",
+            json={"role": "candidate", "text": "客户端补发的文本"}, headers=self.headers,
+        )
+        assert receipt.status_code == 204 and not receipt.content
 
         end_resp = self.client.post(
             f"/api/interviews/{session_id}/end",
@@ -3592,7 +3597,7 @@ class TestInterviewSessions:
         def observe_lock(session_id):
             """等第二个请求完成认证和缓存读取，确保真实争锁后再提交。"""
             lock = original_lock(session_id)
-            if lock.locked():
+            if lock.running():
                 second_waiting.set()
             return lock
 
@@ -6023,3 +6028,71 @@ def test_agent_failed_write_is_not_confirmed(client, monkeypatch):
     saved = client.get(f"/api/resumes/{rid}", headers=headers).json()
     assert saved["revision"] == original["revision"] + 1
     assert saved["content"]["personal_info"]["name"] == "Retry"
+
+
+def test_partial_upload_retry_and_lightweight_choices(client, tmp_path, monkeypatch):
+    """A retry updates the same unedited draft. Options don't include preview data."""
+    from app.entrypoints.http import upload
+    from app.infra.config import settings
+
+    async def parse(self, text):
+        """Simulate a failed provider followed by a successful retry."""
+        if text == "partial":
+            return self._create_fallback_result(text)
+        return {"parsing_method": "ai", "job_application": {"target_title": "开发", "jd_text": "岗位"}}
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(upload, "SessionLocal", _TestingSession)
+    monkeypatch.setattr(upload.ResumeParser, "parse_resume_text_async", parse)
+    _register(client, "partial@example.org")
+    _login(client, "partial@example.org")
+    path = "/api/upload/resume"
+    files = {"file": ("sample.txt", b"partial")}
+    key = client.post(path, files=files).json()["job_id"]
+    status_path = path + "-jobs/" + key
+    draft = client.get(status_path).json()
+    assert draft["status"] == "partial" and draft["error"] == "parse_incomplete"
+    retry = client.post(path + "?retry_job_id=" + key, files={"file": ("sample.txt", b"complete")})
+    assert retry.status_code == 202
+    done = client.get(status_path).json()
+    assert done["status"] == "completed" and done["resume_id"] == draft["resume_id"]
+    assert client.post(path + "?retry_job_id=" + key, files=files).status_code == 409
+    assert client.get("/api/resumes/choices").json() == [
+        {"id": done["resume_id"], "title": "sample", "target_title": "开发", "target_company": ""}
+    ]
+    assert not list(tmp_path.iterdir())
+
+@pytest.mark.parametrize("action", ["delete", "edit"])
+def test_upload_retry_does_not_overwrite_newer_state(client, tmp_path, monkeypatch, action):
+    """An edit or deletion while the retry runs must win."""
+    from app.entrypoints.http import upload
+    from app.infra.config import settings
+    from app.models.resume import ResumeUploadJob, Resume
+
+    async def parse(self, text):
+        """Commit a competing edit or simulate the deletion foreign key."""
+        if text == "partial":
+            return self._create_fallback_result(text)
+        with _TestingSession() as db:
+            draft = db.query(Resume).one()
+            if action == "delete":
+                db.query(ResumeUploadJob).one().resume_id = None
+                db.delete(draft)
+            else:
+                draft.revision += 1
+                draft.title = "用户修改"
+            db.commit()
+        return {"parsing_method": "ai"}
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(upload, "SessionLocal", _TestingSession)
+    monkeypatch.setattr(upload.ResumeParser, "parse_resume_text_async", parse)
+    _register(client, "retry@example.org")
+    _login(client, "retry@example.org")
+    path = "/api/upload/resume"
+    key = client.post(path, files={"file": ("a.txt", b"partial")}).json()["job_id"]
+    result = client.post(path + "?retry_job_id=" + key, files={"file": ("a.txt", b"again")})
+    assert result.status_code == 202
+    assert client.get(path + "-jobs/" + key).json()["status"] == "failed"
+    choices = client.get("/api/resumes/choices").json()
+    assert [row["title"] for row in choices] == ([] if action == "delete" else ["用户修改"])

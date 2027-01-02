@@ -196,7 +196,7 @@ def send_signup_code(payload: ForgotPasswordRequest, db: Session = Depends(get_d
 
 
 @router.post("/register", response_model=UserResponse)
-async def register(user_create: UserCreate, db: Session = Depends(get_db)):
+def register(user_create: UserCreate, db: Session = Depends(get_db)):
     """用于创建新用户账号并阻止重复邮箱注册。"""
     user_service = UserService(db)
 
@@ -226,7 +226,7 @@ async def register(user_create: UserCreate, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=AuthSessionResponse)
-async def login(
+def login(
     response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
@@ -264,7 +264,7 @@ def _deliver_reset(email: str, token: str) -> None:
 
 
 @router.post("/forgot-password", response_model=AuthMessageResponse)
-async def forgot_password(
+def forgot_password(
     payload: ForgotPasswordRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
@@ -284,7 +284,7 @@ async def forgot_password(
 
 
 @router.post("/reset-password", response_model=AuthMessageResponse)
-async def reset_password(
+def reset_password(
     payload: ResetPasswordRequest,
     db: Session = Depends(get_db),
 ):
@@ -305,7 +305,7 @@ async def reset_password(
 
 
 @router.post("/change-password", response_model=AuthMessageResponse)
-async def change_password(
+def change_password(
     payload: ChangePasswordRequest,
     response: Response,
     current_user: dict = Depends(get_current_user),
@@ -329,7 +329,7 @@ async def change_password(
 
 
 @router.get("/google/login")
-async def google_login(policy_version: PolicyVersion | None = None, upgrade: bool = False):
+def google_login(policy_version: PolicyVersion | None = None, upgrade: bool = False):
     """用于启动 Google OAuth 授权码流程。"""
     try:
         config = GoogleOAuthConfig.from_settings(settings)
@@ -387,7 +387,7 @@ async def google_callback(
 
 
 @router.post("/refresh", response_model=AuthSessionResponse)
-async def refresh_token(
+def refresh_token(
     response: Response,
     request: Request,
     payload: RefreshTokenRequest | None = Body(default=None),
@@ -429,7 +429,7 @@ async def refresh_token(
 
 
 @router.post("/logout", response_model=LogoutResponse)
-async def logout(
+def logout(
     response: Response,
     request: Request,
     db: Session = Depends(get_db),
@@ -448,7 +448,7 @@ async def logout(
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_current_user_info(current_user: dict = Depends(get_current_user)):
+def get_current_user_info(current_user: dict = Depends(get_current_user)):
     """用于返回当前登录用户的基础信息。"""
     started_at = perf_counter()
     response = UserResponse.model_validate(current_user)
@@ -462,7 +462,7 @@ async def get_current_user_info(current_user: dict = Depends(get_current_user)):
 
 
 @router.put("/me", response_model=UserResponse)
-async def update_current_user(
+def update_current_user(
     user_update: UserUpdate,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),

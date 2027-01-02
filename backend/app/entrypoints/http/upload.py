@@ -27,8 +27,8 @@ from app.entrypoints.http.deps import get_current_user, require_active_subscript
 from app.infra.config import settings
 from app.services.llm import gateway
 from app.infra.rate_limit import limit
-from app.infra.database import SessionLocal, get_db
-from app.models.resume import ResumeUploadJob
+from app.infra.database import SessionLocal, get_db, run_db
+from app.models.resume import Resume, ResumeUploadJob
 from app.schemas.resume import ResumeCreate
 from app.services.auth.account_deletion import locked_account
 from app.services.entitlements import require_resume_slot
@@ -144,49 +144,77 @@ def _build_upload_job_status(job: ResumeUploadJob) -> ResumeUploadJobStatus:
     )
 
 
-def _mark_upload_job_failed(
-    db: Session,
-    job_id: str,
-    *,
-    error: str,
-) -> None:
-    """用于标记上传任务失败状态。"""
-    job = db.query(ResumeUploadJob).filter_by(id=job_id, status="processing").with_for_update().first()
-    if job is None:
-        return
-    job.status = _RESUME_UPLOAD_STATUS_FAILED
-    job.error = error
-    db.add(job)
-    db.commit()
-
-
-async def process_resume_upload_job(job_id: str) -> None:
-    """后台解析已保存的简历文件，并把完成状态写回任务表。"""
-    db = SessionLocal()
-    file_service = FileService()
-    request_started_at = perf_counter()
-    stage = "load_job"
-    job = db.query(ResumeUploadJob).filter_by(id=job_id, status="queued").with_for_update().first()
-    if job is None:
-        logger.warning("resume_upload.job.missing job_id=%s", job_id)
-        db.close()
-        return
-
-    file_path = None
-    try:
+def _claim_upload(job_id: str) -> tuple[int, str, str | None] | None:
+    """只在领取任务期间持有数据库连接。"""
+    with SessionLocal() as db:
+        job = db.query(ResumeUploadJob).filter_by(id=job_id, status="queued").with_for_update().first()
+        if not job:
+            return None
         job.status = _RESUME_UPLOAD_STATUS_PROCESSING
         job.error = None
-        db.add(job)
-        filename = job.original_filename
-        file_path = job.file_path
-        uid = job.user_id
+        source = job.user_id, job.original_filename, job.file_path
         db.commit()
+        return source
+
+
+def _save_upload(job_id: str, uid: int, filename: str, resume_data: dict, path: str, retry_id: int | None) -> int | None:
+    """以同一事务保存解析数据与上传结果，失效的任务不能写回。"""
+    with SessionLocal() as db:
+        locked_account(db, uid)
+        current = db.query(ResumeUploadJob).filter_by(
+            id=job_id, user_id=uid, status="processing", file_path=path
+        ).with_for_update().first()
+        if current is None:
+            return
+        if current.resume_id != retry_id:
+            raise ServiceValidationError("upload_draft_changed")
+        resume_service = ResumeService(db)
+        resume_create = ResumeCreate.model_validate(
+            {
+                "title": filename.rsplit(".", 1)[0],
+                "content": resume_data,
+                "original_filename": filename,
+            }
+        )
+        partial = resume_data.get("parsing_method") == "fallback"
+        if retry_id is None:
+            current.resume_id = resume_service.create(resume_create, uid, commit=False).id
+        elif not partial:
+            resume_service.update(retry_id, {"content": resume_create.content}, owner_id=uid, revision=1)
+        resume_id = current.resume_id
+        current.status = "partial" if partial else _RESUME_UPLOAD_STATUS_COMPLETED
+        current.error = "parse_incomplete" if partial else None
+        current.file_path = None
+        db.commit()
+        return resume_id
+
+
+def _fail_upload(job_id: str, error: str, path: str | None) -> None:
+    """只有同一份临时文件对应的工作任务可以回写失败。"""
+    with SessionLocal() as db:
+        db.query(ResumeUploadJob).filter_by(id=job_id, status="processing", file_path=path).update(
+            {"status": _RESUME_UPLOAD_STATUS_FAILED, "error": error, "file_path": None}
+        )
+        db.commit()
+
+
+async def process_resume_upload_job(job_id: str, retry_id: int | None = None) -> None:
+    """提取和模型推理期间不持有任务表的连接。"""
+    request_started_at = perf_counter()
+    source = await asyncio.to_thread(_claim_upload, job_id)
+    if source is None:
+        logger.warning("resume_upload.job.missing job_id=%s", job_id)
+        return
+    uid, filename, file_path = source
+    stage = "load_job"
+    file_service = FileService()
+    try:
         if not file_path:
             raise ServiceValidationError("Uploaded file path is missing")
 
         stage = "extract_text"
         extract_started_at = perf_counter()
-        text = file_service.extract_text_from_file(file_path, filename)
+        text = await asyncio.to_thread(file_service.extract_text_from_file, file_path, filename)
         extract_elapsed_ms = (perf_counter() - extract_started_at) * 1000
 
         if not text.strip():
@@ -205,36 +233,22 @@ async def process_resume_upload_job(job_id: str) -> None:
 
         stage = "save_resume"
         save_started_at = perf_counter()
-        locked_account(db, uid)
-        current = db.query(ResumeUploadJob).filter_by(id=job_id, status="processing").with_for_update().first()
-        if current is None:
+        partial = resume_data.get("parsing_method") == "fallback"
+        resume_id = await asyncio.to_thread(_save_upload, job_id, uid, filename, resume_data, file_path, retry_id)
+        if resume_id is None:
             return
-        resume_service = ResumeService(db)
-        resume_create = ResumeCreate.model_validate(
-            {
-                "title": filename.rsplit(".", 1)[0],
-                "content": resume_data,
-                "original_filename": filename,
-            }
-        )
-        resume = resume_service.create(resume_create, uid, commit=False)
         save_elapsed_ms = (perf_counter() - save_started_at) * 1000
-
-        job.status = _RESUME_UPLOAD_STATUS_COMPLETED
-        job.resume_id = resume.id
-        job.error = None
-        db.add(job)
-        db.commit()
 
         total_elapsed_ms = (perf_counter() - request_started_at) * 1000
         logger.info(
             (
-                "resume_upload.completed model=%s job_id=%s resume_id=%s method=%s "
+                "resume_upload.%s model=%s job_id=%s resume_id=%s method=%s "
                 "quality=%s extract_ms=%.2f parse_ms=%.2f save_ms=%.2f total_ms=%.2f"
             ),
+            "partial" if partial else "completed",
             parser.model,
             job_id,
-            resume.id,
+            resume_id,
             resume_data.get("parsing_method", "unknown"),
             resume_data.get("parsing_quality", 0),
             extract_elapsed_ms,
@@ -252,15 +266,34 @@ async def process_resume_upload_job(job_id: str) -> None:
                 "total_ms": round((perf_counter() - request_started_at) * 1000, 2),
             },
         )
-        db.rollback()
         error = "upload_no_text" if stage == "extract_text" else "upload_failed"
-        _mark_upload_job_failed(db, job_id, error=error)
+        await asyncio.to_thread(_fail_upload, job_id, error, file_path)
     finally:
-        try:
-            if file_path:
-                file_service.delete_file(file_path)
-        finally:
-            db.close()
+        if file_path:
+            await asyncio.to_thread(file_service.delete_file, file_path)
+
+
+def _queue_upload(db: Session, uid: int, filename: str, path: str, retry: str | None) -> ResumeUploadJob:
+    """同一份未编辑的降级草稿可以重新解析，重试不额外占用简历名额。"""
+    if retry is None:
+        require_resume_slot(db, uid)
+        job = ResumeUploadJob(id=uuid4().hex, user_id=uid, original_filename=filename)
+        db.add(job)
+    else:
+        locked_account(db, uid)
+        job = db.query(ResumeUploadJob).filter_by(id=retry, user_id=uid).with_for_update().first()
+        if not job or not job.resume_id or job.status not in {"partial", "failed"}:
+            raise HTTPException(409, "upload_not_retryable")
+        draft = db.get(Resume, job.resume_id)
+        if not draft or draft.owner_id != uid or draft.revision != 1 or draft.content.get("parsing_method") != "fallback":
+            raise HTTPException(409, "upload_draft_changed")
+    job.status = _RESUME_UPLOAD_STATUS_QUEUED
+    job.file_path = path
+    job.error = None
+    db.flush()
+    db.expunge(job)
+    db.commit()
+    return job
 
 
 @router.post(
@@ -270,6 +303,7 @@ async def process_resume_upload_job(job_id: str) -> None:
 )
 async def upload_resume(
     background_tasks: BackgroundTasks,
+    retry_job_id: str | None = None,
     file: UploadFile = File(...),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -293,8 +327,7 @@ async def upload_resume(
             ),
         )
 
-    limit(db, "upload", current_user["id"], 10, 60)
-    require_resume_slot(db, current_user["id"])
+    await run_db(db, limit, db, "upload", current_user["id"], 10, 60)
     file_service = FileService()
     file_path = None
     request_started_at = perf_counter()
@@ -312,15 +345,7 @@ async def upload_resume(
         )
 
         stage = "create_job"
-        job = ResumeUploadJob(
-            id=uuid4().hex,
-            user_id=current_user["id"],
-            status=_RESUME_UPLOAD_STATUS_QUEUED,
-            original_filename=filename,
-            file_path=file_path,
-        )
-        db.add(job)
-        db.commit()
+        job = await run_db(db, _queue_upload, db, current_user["id"], filename, file_path, retry_job_id)
         logger.info(
             "resume_upload.job.created job_id=%s size=%s extension=%s total_ms=%.2f",
             job.id,
@@ -328,16 +353,20 @@ async def upload_resume(
             file_extension,
             (perf_counter() - request_started_at) * 1000,
         )
-        background_tasks.add_task(process_resume_upload_job, job.id)
+        background_tasks.add_task(process_resume_upload_job, job.id, job.resume_id)
 
         return ResumeUploadJobCreated(
             job_id=job.id,
             status=job.status,
         )
 
+    except HTTPException:
+        if file_path:
+            await asyncio.to_thread(file_service.delete_file, file_path)
+        raise
     except ServiceError as e:
         if file_path:
-            file_service.delete_file(file_path)
+            await asyncio.to_thread(file_service.delete_file, file_path)
         logger.warning(
             "resume_upload.failed",
             extra={
@@ -350,7 +379,7 @@ async def upload_resume(
         _raise_service_http_error(e)
     except Exception as e:
         if file_path:
-            file_service.delete_file(file_path)
+            await asyncio.to_thread(file_service.delete_file, file_path)
         logger.error(
             "resume_upload.failed",
             extra={
@@ -375,7 +404,7 @@ async def upload_resume(
 
 
 @router.get("/resume-jobs/{job_id}", response_model=ResumeUploadJobStatus)
-async def get_resume_upload_job(
+def get_resume_upload_job(
     job_id: str,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -404,7 +433,7 @@ async def upload_jd_image_for_ocr(
     db: Session = Depends(get_db),
 ):
     """用于接收 JD 图片并调用视觉模型识别文字。"""
-    limit(db, "ocr", current_user["id"], 10, 60)
+    await run_db(db, limit, db, "ocr", current_user["id"], 10, 60)
     _validate_jd_image(file)
 
     image_bytes = await file.read(settings.JD_OCR_MAX_FILE_SIZE + 1)

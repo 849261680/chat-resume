@@ -16,6 +16,8 @@ export interface Resume {
   updated_at?: string
 }
 
+export type ResumeChoice = Pick<ResumeListItem, 'id' | 'title' | 'target_company' | 'target_title'>
+
 export interface ResumeListItem {
   id: number
   title: string
@@ -57,12 +59,12 @@ interface JDOcrResponse {
 
 interface ResumeUploadJobCreated {
   job_id: string
-  status: 'queued' | 'processing' | 'completed' | 'failed'
+  status: 'queued' | 'processing' | 'partial' | 'completed' | 'failed'
 }
 
 interface ResumeUploadJobStatus {
   job_id: string
-  status: 'queued' | 'processing' | 'completed' | 'failed'
+  status: 'queued' | 'processing' | 'partial' | 'completed' | 'failed'
   resume_id?: number | null
   error?: string | null
   original_filename: string
@@ -320,6 +322,16 @@ async function readInterviewReportStream(
 
 // 简历API类
 class ResumeAPI {
+  // 面试选择器不需要卡片预览。
+  static async getResumeChoices(): Promise<ResumeChoice[]> {
+    return handleApiResponse(await apiFetch('/api/resumes/choices'))
+  }
+
+  // 选中后只读岗位描述。
+  static async getResumeJob(id: number): Promise<{ jd_text: string }> {
+    return handleApiResponse(await apiFetch('/api/resumes/' + id + '/job-application'))
+  }
+
   /**
    * 获取所有简历
    */
@@ -396,11 +408,12 @@ class ResumeAPI {
    * 上传简历文件
    */
   // 用于处理upload简历。
-  static async uploadResume(file: File): Promise<ResumeUploadJobCreated> {
+  static async uploadResume(file: File, retryId?: string): Promise<ResumeUploadJobCreated> {
     const formData = new FormData()
     formData.append('file', file)
 
-    const response = await apiFetch('/api/upload/resume', {
+    const query = retryId ? '?retry_job_id=' + encodeURIComponent(retryId) : ''
+    const response = await apiFetch('/api/upload/resume' + query, {
       method: 'POST',
       body: formData,
     })
@@ -526,15 +539,15 @@ class ResumeAPI {
   static async recordInterviewMessage(
     sessionId: number,
     data: { role: 'candidate' | 'interviewer'; text: string },
-  ): Promise<InterviewActionResponse> {
-    const response = await apiFetch(`/api/interviews/${sessionId}/messages`, {
+  ): Promise<void> {
+    const response = await apiFetch(`/api/interviews/${sessionId}/messages?minimal=true`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(data),
     })
-    return handleApiResponse<InterviewActionResponse>(response)
+    if (!response.ok) await handleApiResponse(response)
   }
 
   // 用于处理end面试会话。

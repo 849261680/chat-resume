@@ -80,10 +80,7 @@ class ResumeAgent:
                 "allowed_sections": allowed_sections,
                 "user_id": user_id,
                 "resume_id": resume_id,
-                "candidate_profile": load_candidate_profile_context(
-                    user_id=user_id,
-                    resume_id=resume_id,
-                ).markdown,
+                "candidate_profile": (await asyncio.to_thread(load_candidate_profile_context, user_id=user_id, resume_id=resume_id)).markdown,
                 "list_job_posts_reader": list_job_posts_reader,
                 "read_job_post_reader": read_job_post_reader,
             },
@@ -120,10 +117,7 @@ class ResumeAgent:
             "allowed_sections": allowed_sections,
             "user_id": user_id,
             "resume_id": resume_id,
-            "candidate_profile": load_candidate_profile_context(
-                user_id=user_id,
-                resume_id=resume_id,
-            ).markdown,
+            "candidate_profile": (await asyncio.to_thread(load_candidate_profile_context, user_id=user_id, resume_id=resume_id)).markdown,
             "list_job_posts_reader": list_job_posts_reader,
             "read_job_post_reader": read_job_post_reader,
             "visible_modules": visible_modules or [],

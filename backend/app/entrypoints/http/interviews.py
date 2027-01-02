@@ -7,7 +7,7 @@ import json
 from typing import Any, Dict, List, NoReturn, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -114,7 +114,7 @@ def _format_sse_event(payload: dict[str, Any]) -> str:
 
 
 @router.post("/", response_model=InterviewActionResponse)
-async def create_interview(
+def create_interview(
     request: InterviewCreateRequest,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -141,7 +141,7 @@ async def create_interview(
 
 
 @router.get("/", response_model=List[Dict[str, Any]])
-async def list_interviews(
+def list_interviews(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -150,7 +150,7 @@ async def list_interviews(
 
 
 @router.post("/{session_id}/retry", response_model=InterviewActionResponse)
-async def retry_interview(
+def retry_interview(
     session_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -170,7 +170,7 @@ async def retry_interview(
 
 
 @router.get("/{session_id}", response_model=InterviewActionResponse)
-async def get_interview(
+def get_interview(
     session_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -184,29 +184,28 @@ async def get_interview(
 
 
 @router.post("/{session_id}/messages", response_model=InterviewActionResponse)
-async def record_interview_message(
+def record_interview_message(
     session_id: int,
     request: InterviewMessageRecordRequest,
+    minimal: bool = False,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """用于把实时语音面试中已经展示的最终文本持久化。"""
+    """补发的语音只需收据，旧客户端仍可请求完整面试。"""
     try:
+        record_voice_interview_message(
+            db=db, session_id=session_id, user_id=current_user["id"], role=request.role, text=request.text,
+        )
+        if minimal:
+            return Response(status_code=204)
         session = get_session_for_user(db, session_id, current_user["id"])
     except ServiceError as exc:
         _raise_service_http_error(exc)
-    record_voice_interview_message(
-        db=db,
-        session_id=session_id,
-        role=request.role,
-        text=request.text,
-    )
-    db.refresh(session)
     return InterviewActionResponse(session=serialize_session(session))
 
 
 @router.delete("/{session_id}", response_model=Dict[str, str])
-async def delete_interview(
+def delete_interview(
     session_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -222,7 +221,7 @@ async def delete_interview(
 
 
 @router.post("/{session_id}/end", response_model=InterviewActionResponse)
-async def end_interview(
+def end_interview(
     session_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),

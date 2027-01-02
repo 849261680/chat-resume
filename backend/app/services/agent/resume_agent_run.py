@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from time import perf_counter
 from collections.abc import AsyncIterator, Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -14,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.agents.resume.language import conversation_language, notice
 from app.agents.resume.harness import ResumeAgentHarness
+from app.infra.database import run_db
+from app.infra.db_request_logging import get_request_metrics
 from app.infra.request_context import log_context
 from app.runtime.resume_trace import operation, tool_event
 from app.runtime.permissions import confirmation_manager
@@ -92,6 +95,14 @@ class ResumeAgentRunOrchestrator:
         self.db = db
         self.agent_factory = agent_factory
         self.confirmation_sessions = confirmation_sessions
+        self._reset_metrics()
+
+    def _reset_metrics(self) -> None:
+        """初始化本轮持久化计数，独立执行写入时也可记录。"""
+        self._write_ms = 0.0
+        self._blocks = 0
+        self._prepare_ms = 0.0
+        self._save_ms = 0.0
 
     async def stream_events(
         self,
@@ -100,6 +111,8 @@ class ResumeAgentRunOrchestrator:
         """用于驱动一次完整 Resume Agent SSE 运行。"""
         self.ensure_stream_supported(request)
         session_id = uuid4().hex
+        started = perf_counter()
+        self._reset_metrics()
         confirmation_queue = self.confirmation_sessions.create(session_id)
         try:
             async for event in self._stream_events_with_context(
@@ -110,6 +123,12 @@ class ResumeAgentRunOrchestrator:
                 yield event
         finally:
             self.confirmation_sessions.remove(session_id)
+            metrics = get_request_metrics()
+            logger.info("resume_agent.stream.persistence prepare_ms=%.2f save_ms=%.2f blocks=%d write_ms=%.2f total_ms=%.2f sql=%d sql_ms=%.2f",
+                        self._prepare_ms, self._save_ms,
+                        self._blocks, self._write_ms, (perf_counter() - started) * 1000,
+                        metrics.query_count if metrics else 0, metrics.query_ms_total if metrics else 0,
+                        extra={"session_id": session_id})
 
     def resume_session(self, *, session_id: str, user_id: int) -> dict[str, Any]:
         """用于恢复因工具确认中断而暂停的简历 Agent session。"""
@@ -234,7 +253,7 @@ class ResumeAgentRunOrchestrator:
         ):
             try:
                 with operation("agent.run", session_id):
-                    previous = AgentSessionStore(self.db).conversation_locale(request.user_id, request.resume_id)
+                    previous = await run_db(self.db, AgentSessionStore(self.db).conversation_locale, request.user_id, request.resume_id)
                     message = "" if request.client_request_id == "ai_first_analysis" else request.message
                     request = replace(
                         request, conversation_locale=conversation_language(message, previous, request.locale),
@@ -247,10 +266,10 @@ class ResumeAgentRunOrchestrator:
                         yield event
             except HTTPException as exc:
                 key = {403: "forbidden", 404: "missing", 409: "conflict"}.get(exc.status_code, "unavailable")
-                yield self._record_stream_failure(session_id, notice(key, request.reply_locale))
+                yield await run_db(self.db, self._record_stream_failure, session_id, notice(key, request.reply_locale))
             except Exception:
                 logger.exception("Resume agent stream failed")
-                yield self._record_stream_failure(session_id, notice("unavailable", request.reply_locale))
+                yield await run_db(self.db, self._record_stream_failure, session_id, notice("unavailable", request.reply_locale))
 
     def _record_stream_failure(self, session_id: str, message: str) -> ResumeStreamEvent:
         """保留已提交的修改，让实时连接与回放读到同一条失败终帧。"""
@@ -272,8 +291,9 @@ class ResumeAgentRunOrchestrator:
         confirmation_queue: Any,
     ) -> AsyncIterator[ResumeStreamEvent]:
         """用于执行成功路径上的 Resume Agent 流式运行。"""
+        preparing = perf_counter()
         resume_service = ResumeService(self.db)
-        resume = self._get_resume_for_user(
+        resume = await run_db(self.db, self._get_resume_for_user,
             resume_service,
             resume_id=request.resume_id,
             user_id=request.user_id,
@@ -285,13 +305,14 @@ class ResumeAgentRunOrchestrator:
         store = AgentSessionStore(self.db)
         harness = ResumeAgentHarness(self.db, session_store=store)
 
-        self._create_session(
+        await run_db(self.db, self._create_session,
             harness,
             revision=revision,
             request=request,
             session_id=session_id,
         )
-        yield self._record_stream_event(
+        self._prepare_ms = (perf_counter() - preparing) * 1000
+        yield await self._publish(
             store,
             session_id=session_id,
             event=session_started_event(session_id, request.reply_locale),
@@ -319,8 +340,9 @@ class ResumeAgentRunOrchestrator:
             # A reload while the next decision is pending must see the accepted edit.
             confirmed_content = event.get("resume_content")
             if event.get("tool_confirmed") and isinstance(confirmed_content, dict):
+                saving = perf_counter()
                 snapshot = deepcopy(confirmed_content)
-                next_revision = persistence.persist_resume_if_changed(
+                next_revision = await run_db(self.db, persistence.persist_resume_if_changed,
                     owner_id=request.user_id,
                     revision=revision,
                     resume_id=request.resume_id,
@@ -329,15 +351,17 @@ class ResumeAgentRunOrchestrator:
                 )
                 if next_revision != revision:
                     revision = next_revision
-                    self._commit_revision(store, session_id, revision)
+                    await run_db(self.db, self._commit_revision, store, session_id, revision)
                 saved_content = latest_resume_content = snapshot
-            yield self._record_stream_event(
+                self._save_ms += (perf_counter() - saving) * 1000
+            yield await self._publish(
                 store,
                 session_id=session_id,
                 event=event,
             )
 
-        next_revision = persistence.persist_resume_if_changed(
+        saving = perf_counter()
+        next_revision = await run_db(self.db, persistence.persist_resume_if_changed,
             owner_id=request.user_id,
             revision=revision,
             resume_id=request.resume_id,
@@ -346,28 +370,44 @@ class ResumeAgentRunOrchestrator:
         )
         if next_revision != revision:
             revision = next_revision
-            self._commit_revision(store, session_id, revision)
-        persistence.sync_visibility_if_changed(
+            await run_db(self.db, self._commit_revision, store, session_id, revision)
+        await run_db(self.db, persistence.sync_visibility_if_changed,
             resume=resume,
             resume_id=request.resume_id,
             request_visible=request.visible_modules,
             latest_resume_content=latest_resume_content,
         )
-        from app.services.resume_progress import fingerprint
         if confirmed or request.client_request_id == "ai_first_analysis":
-            self.db.refresh(resume)
-            digest = fingerprint(resume.content or {})
-            if confirmed and resume.revision == revision and digest != fingerprint(original_resume):
-                resume.applied_digest = digest
-            if request.client_request_id == "ai_first_analysis":
-                resume.analyzed_digest = fingerprint(original_resume)
-            self.db.commit()
+            await run_db(self.db, self._mark_progress, resume, revision, original_resume, confirmed, request)
+        self._save_ms += (perf_counter() - saving) * 1000
         logger.debug("Resume agent stream completed")
-        yield self._record_stream_event(
+        yield await self._publish(
             store,
             session_id=session_id,
             event=stream_done_event(resume_content=latest_resume_content),
         )
+
+    def _mark_progress(self, resume: Any, revision: int, original: dict[str, Any],
+                       confirmed: bool, request: ResumeAgentStreamInput) -> None:
+        """只给实际生效的简历版本记录进度。"""
+        from app.services.resume_progress import fingerprint
+        self.db.refresh(resume)
+        digest = fingerprint(resume.content or {})
+        baseline = fingerprint(original)
+        if confirmed and resume.revision == revision and digest != baseline:
+            resume.applied_digest = digest
+        if request.client_request_id == "ai_first_analysis":
+            resume.analyzed_digest = baseline
+        self.db.commit()
+
+    async def _publish(self, store: AgentSessionStore, *, session_id: str,
+                       event: ResumeStreamEvent) -> ResumeStreamEvent:
+        """等待持久化完成后再交付游标，累计记录调度与提交耗时。"""
+        started = perf_counter()
+        result = await run_db(self.db, self._record_stream_event, store, session_id=session_id, event=event)
+        self._blocks += 1
+        self._write_ms += (perf_counter() - started) * 1000
+        return result
 
     async def _run_harness_stream(
         self,
@@ -385,6 +425,18 @@ class ResumeAgentRunOrchestrator:
             if self._should_ignore_history_for_request(request.message)
             else request.chat_history
         )
+        bind = self.db.get_bind()
+
+        def list_posts(*args, **kwargs):
+            """工具与事件消费者并发，不能共享写事务。"""
+            with Session(bind) as reader:
+                return ResumeService(reader).list_job_post_payloads(*args, **kwargs)
+
+        def read_post(*args, **kwargs):
+            """只在读取岗位正文时持有连接。"""
+            with Session(bind) as reader:
+                return ResumeService(reader).get_job_post_payload(*args, **kwargs)
+
         event_stream = harness.run_resume_stream(
             session_id=session_id,
             agent=self.agent_factory(),
@@ -400,8 +452,8 @@ class ResumeAgentRunOrchestrator:
             event_callback=None,
             user_id=request.user_id,
             resume_id=request.resume_id,
-            list_job_posts_reader=resume_service.list_job_post_payloads,
-            read_job_post_reader=resume_service.get_job_post_payload,
+            list_job_posts_reader=list_posts,
+            read_job_post_reader=read_post,
             visible_modules=request.visible_modules,
         )
         async for event in event_stream:

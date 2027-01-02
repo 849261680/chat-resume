@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func
+from sqlalchemy import func, insert, select
 from sqlalchemy.orm import Session
 
 from app.infra.request_context import get_log_context
@@ -22,6 +23,16 @@ class AgentSessionStore:
         # 恢复确认时由调用方将事件与正文同时提交。
         self._save = db.commit if commit else db.flush
 
+    @contextmanager
+    def transaction(self):
+        """将同一个业务动作的多条内部记录合并提交，尊重外层事务。"""
+        try:
+            yield AgentSessionStore(self.db, commit=False)
+            self._save()
+        except Exception:
+            self.db.rollback()
+            raise
+
     def create_session(
         self,
         *,
@@ -30,6 +41,7 @@ class AgentSessionStore:
         resume_id: int | None = None,
         metadata: dict[str, Any] | None = None,
         session_id: str | None = None,
+        status: str = "created",
     ) -> AgentSession:
         """用于创建一条新的 Agent session 记录。"""
         merged_metadata = self._merge_log_context_metadata(
@@ -42,12 +54,11 @@ class AgentSessionStore:
             user_id=user_id,
             resume_id=resume_id,
             task_type=task_type,
-            status="created",
+            status=status,
             metadata_json=merged_metadata,
         )
         self.db.add(session)
         self._save()
-        self.db.refresh(session)
         return session
 
     def get_session(self, session_id: str) -> AgentSession | None:
@@ -89,7 +100,6 @@ class AgentSessionStore:
         if status in {"completed", "failed", "cancelled"}:
             session.completed_at = datetime.now(timezone.utc)
         self._save()
-        self.db.refresh(session)
         return session
 
     def append_event(
@@ -101,21 +111,26 @@ class AgentSessionStore:
         payload: dict[str, Any] | None = None,
     ) -> AgentEvent:
         """用于向指定 session 追加一条有序事件。"""
-        sequence = self._next_sequence(session_id)
+        # PostgreSQL 在读取序号之前按会话串行化写者，SQLite 的 INSERT 已持有写锁。
+        if self.db.get_bind().dialect.name == "postgresql":
+            self.db.execute(select(AgentSession.id).where(AgentSession.id == session_id).with_for_update()).scalar_one()
+        sequence = select(func.coalesce(func.max(AgentEvent.sequence), 0) + 1).where(
+            AgentEvent.session_id == session_id
+        ).scalar_subquery()
         enriched_payload = self._merge_log_context_payload(
             payload,
             session_id=session_id,
         )
-        event = AgentEvent(
+        statement = insert(AgentEvent).values(
             session_id=session_id,
             sequence=sequence,
             event_type=event_type,
             source=source,
             payload=enriched_payload,
         )
-        self.db.add(event)
+        event = self.db.execute(statement.returning(AgentEvent)).scalar_one()
+        self.db.expunge(event)
         self._save()
-        self.db.refresh(event)
         return event
 
     def list_events(
@@ -255,15 +270,6 @@ class AgentSessionStore:
         if limit is not None:
             query = query.limit(limit)
         return list(query.all())
-
-    def _next_sequence(self, session_id: str) -> int:
-        """用于为新事件分配递增序号。"""
-        current = (
-            self.db.query(func.max(AgentEvent.sequence))
-            .filter(AgentEvent.session_id == session_id)
-            .scalar()
-        )
-        return int(current or 0) + 1
 
     @staticmethod
     def _merge_log_context_metadata(

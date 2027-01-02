@@ -5,16 +5,79 @@ from __future__ import annotations
 import asyncio
 import logging
 from inspect import signature
-from typing import Any, AsyncIterator
+from contextlib import aclosing, suppress
+from typing import Any, AsyncGenerator, AsyncIterator
 
 from sqlalchemy.orm import Session
 
 from app.agents.resume.agent import ResumeAgent
+from app.agents.resume.stream_events import text_delta_event
 from app.agents.resume.recovery import recover_resume_session
+from app.infra.database import run_db
 from app.state.store import AgentSessionStore
 from app.types.stream import ResumeStreamEvent
 
 logger = logging.getLogger(__name__)
+
+
+def _plain_text(event: ResumeStreamEvent) -> bool:
+    """只合并纯展示文本，保留工具、上下文和状态事件的边界。"""
+    return (event.get("event_type") == "text_delta" and bool(event.get("content"))
+            and not any(v for k, v in event.items() if k not in {"event_type", "content"}))
+
+
+async def _text_blocks(source: AsyncIterator[ResumeStreamEvent]) -> AsyncGenerator[ResumeStreamEvent, None]:
+    """首字立即交付。只在有待发文本时调度一次刷新，模型停顿也不阻塞显示。"""
+    loop = asyncio.get_running_loop()
+    ready: asyncio.Queue[ResumeStreamEvent | None] = asyncio.Queue()
+    pending: list[str] = []
+    timer: asyncio.TimerHandle | None = None
+    next_frame = 0.0
+
+    def flush() -> None:
+        """在事件边界或显示帧到达时提交完整文本块。"""
+        nonlocal timer, next_frame
+        if timer is not None:
+            timer.cancel()
+            timer = None
+        if pending:
+            ready.put_nowait(text_delta_event(content="".join(pending)))
+            pending.clear()
+            next_frame = loop.time() + 0.05
+
+    def accept(event: ResumeStreamEvent) -> None:
+        """保持工具、确认及上下文事件与前后文本的顺序。"""
+        nonlocal timer, next_frame
+        if not _plain_text(event):
+            flush()
+            ready.put_nowait(event)
+            next_frame = 0.0
+            return
+        pending.append(event.get("content") or "")
+        if loop.time() >= next_frame:
+            flush()
+        elif timer is None:
+            timer = loop.call_at(next_frame, flush)
+
+    async def produce() -> None:
+        """在同一任务中遍历模型流，结束或异常时交付余下文本。"""
+        try:
+            async for event in source:
+                accept(event)
+        finally:
+            flush()
+            ready.put_nowait(None)
+
+    producer = asyncio.create_task(produce())
+    try:
+        while (event := await ready.get()) is not None:
+            yield event
+        await producer
+    finally:
+        if not producer.done():
+            producer.cancel()
+            with suppress(asyncio.CancelledError):
+                await producer
 
 
 class ResumeAgentHarness:
@@ -46,25 +109,26 @@ class ResumeAgentHarness:
             resume_id,
             user_id,
         )
-        self.session_store.create_session(
-            session_id=session_id,
-            user_id=user_id,
-            resume_id=resume_id,
-            task_type="resume_optimization",
-            metadata={
-                "visible_modules": visible_modules,
-                "agent_type": "resume",
-                "resume_revision": revision,
-                "conversation_locale": conversation_locale,
-            },
-        )
-        self.session_store.update_status(session_id, "running")
-        self.session_store.append_event(
-            session_id=session_id,
-            event_type="user_message",
-            source="user",
-            payload={"content": user_message},
-        )
+        with self.session_store.transaction() as store:
+            store.create_session(
+                session_id=session_id,
+                user_id=user_id,
+                resume_id=resume_id,
+                task_type="resume_optimization",
+                status="running",
+                metadata={
+                    "visible_modules": visible_modules,
+                    "agent_type": "resume",
+                    "resume_revision": revision,
+                    "conversation_locale": conversation_locale,
+                },
+            )
+            store.append_event(
+                session_id=session_id,
+                event_type="user_message",
+                source="user",
+                payload={"content": user_message},
+            )
 
     async def run_resume_stream(
         self,
@@ -112,7 +176,7 @@ class ResumeAgentHarness:
                 "visible_modules",
             ):
                 agent_kwargs["visible_modules"] = visible_modules
-            async for event in agent.optimize_stream(
+            source = agent.optimize_stream(
                 user_message=user_message,
                 resume_content=resume_content,
                 conversation_history=conversation_history,
@@ -120,25 +184,25 @@ class ResumeAgentHarness:
                 allowed_sections=allowed_sections,
                 event_callback=event_callback,
                 **agent_kwargs,
-            ):
-                if event.get("error"):
-                    raise RuntimeError(str(event["error"]))
-                latest_resume_content = self._record_resume_stream_event(
-                    session_id=session_id,
-                    event=event,
-                    final_content_parts=final_content_parts,
-                    latest_resume_content=latest_resume_content,
-                )
-                yield event
+            )
+            async with aclosing(_text_blocks(source)) as blocks:
+                async for event in blocks:
+                    latest_resume_content = await self._record_resume_stream_event(
+                        session_id=session_id,
+                        event=event,
+                        final_content_parts=final_content_parts,
+                        latest_resume_content=latest_resume_content,
+                    )
+                    yield event
         except Exception as exc:
             logger.exception("ResumeAgentHarness run_resume_stream failed")
-            self.record_failure(session_id, exc)
+            await run_db(self.db, self.record_failure, session_id, exc)
             raise
         except asyncio.CancelledError:
-            self.record_cancelled(session_id)
+            await run_db(self.db, self.record_cancelled, session_id)
             raise
 
-        self.complete_resume_session(
+        await run_db(self.db, self.complete_resume_session,
             session_id=session_id,
             final_content="".join(final_content_parts),
             latest_resume_content=latest_resume_content,
@@ -202,27 +266,28 @@ class ResumeAgentHarness:
             "ResumeAgentHarness complete_resume_session has_checkpoint=%s",
             latest_resume_content is not None,
         )
-        if final_content:
-            self.session_store.append_event(
+        with self.session_store.transaction() as store:
+            if final_content:
+                store.append_event(
+                    session_id=session_id,
+                    event_type="agent_response",
+                    source="resume_agent",
+                    payload={"content": final_content},
+                )
+            if latest_resume_content is not None:
+                store.append_event(
+                    session_id=session_id,
+                    event_type="checkpoint_saved",
+                    source="resume_agent",
+                    payload={"resume_content": latest_resume_content},
+                )
+            store.update_status(session_id, "completed")
+            store.append_event(
                 session_id=session_id,
-                event_type="agent_response",
-                source="resume_agent",
-                payload={"content": final_content},
+                event_type="session_completed",
+                source="system",
+                payload={},
             )
-        if latest_resume_content is not None:
-            self.session_store.append_event(
-                session_id=session_id,
-                event_type="checkpoint_saved",
-                source="resume_agent",
-                payload={"resume_content": latest_resume_content},
-            )
-        self.session_store.update_status(session_id, "completed")
-        self.session_store.append_event(
-            session_id=session_id,
-            event_type="session_completed",
-            source="system",
-            payload={},
-        )
 
     def resume_session(
         self,
@@ -239,7 +304,7 @@ class ResumeAgentHarness:
             allowed_sections=allowed_sections,
         )
 
-    def _record_resume_stream_event(
+    async def _record_resume_stream_event(
         self,
         *,
         session_id: str,
@@ -248,6 +313,8 @@ class ResumeAgentHarness:
         latest_resume_content: dict[str, Any] | None,
     ) -> dict[str, Any] | None:
         """用于把 runtime 事件映射成 session 状态和事件日志。"""
+        if event.get("error"):
+            raise RuntimeError(str(event["error"]))
         content = event.get("content")
         if content:
             final_content_parts.append(content)
@@ -256,6 +323,12 @@ class ResumeAgentHarness:
         if isinstance(resume_content, dict):
             latest_resume_content = resume_content
 
+        if not _plain_text(event):
+            await run_db(self.db, self._record_control_event, session_id, event)
+        return latest_resume_content
+
+    def _record_control_event(self, session_id: str, event: ResumeStreamEvent) -> None:
+        """记录工具和确认状态，纯文本只由外层持久化一次。"""
         if event.get("tool_pending"):
             self.session_store.update_status(
                 session_id,
@@ -277,7 +350,7 @@ class ResumeAgentHarness:
                     "diff_items": event.get("diff_items"),
                 },
             )
-            return latest_resume_content
+            return
 
         if event.get("tool_confirmed") or event.get("tool_rejected"):
             confirmed = bool(event.get("tool_confirmed"))
@@ -289,7 +362,7 @@ class ResumeAgentHarness:
             )
             if confirmed:
                 self.session_store.update_status(session_id, "running")
-            return latest_resume_content
+            return
 
         if event.get("tool_call_failed"):
             self.session_store.append_event(
@@ -303,7 +376,7 @@ class ResumeAgentHarness:
                     "display_message": event.get("display_message"),
                 },
             )
-            return latest_resume_content
+            return
 
         if event.get("display_message") and event.get("result") is not None:
             self.session_store.append_event(
@@ -317,8 +390,6 @@ class ResumeAgentHarness:
                     "display_message": event.get("display_message"),
                 },
             )
-
-        return latest_resume_content
 
 
 __all__ = ["ResumeAgentHarness"]

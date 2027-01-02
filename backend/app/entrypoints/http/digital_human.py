@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from starlette.concurrency import run_in_threadpool
 from typing import Any, NoReturn
 from fastapi import (
     APIRouter,
@@ -83,7 +84,7 @@ def _raise_service_http_error(exc: ServiceError) -> NoReturn:
 
 
 @router.post("/conversations", response_model=DigitalHumanConversationResponse)
-async def create_digital_human_conversation(
+def create_digital_human_conversation(
     request: DigitalHumanCreateRequest,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -172,7 +173,7 @@ async def _authorize_voice_session_ws(
         return None
 
     try:
-        _, current_user = authenticate_token_with_db(token, db)
+        _, current_user = await run_in_threadpool(authenticate_token_with_db, token, db)
     except HTTPException:
         await _close_ws_policy_violation(websocket, "Invalid access token")
         return None
@@ -180,7 +181,7 @@ async def _authorize_voice_session_ws(
     user_id = int(current_user["id"])
 
     try:
-        return get_session_for_user(db, session_id, user_id)
+        return await run_in_threadpool(get_session_for_user, db, session_id, user_id)
     except ServiceError:
         await _close_ws_policy_violation(websocket, "Interview session not found")
         return None
@@ -244,7 +245,7 @@ def _build_volcengine_system_role(
     interview_plan: str = "",
 ) -> str:
     """用于构建火山引擎 O 版本的 system_role。"""
-    return _render_interviewer_prompt(
+    fields = dict(
         target_title=target_title,
         target_company=target_company,
         language=language,
@@ -252,8 +253,18 @@ def _build_volcengine_system_role(
         jd_text=jd_text[:_VOLCENGINE_JD_CONTEXT_CHARS],
         interview_plan=interview_plan[:_VOLCENGINE_PLAN_CONTEXT_CHARS],
         resume_text=resume_text[:_VOLCENGINE_RESUME_CONTEXT_CHARS],
-        interview_history=interview_history[:_VOLCENGINE_HISTORY_CONTEXT_CHARS],
-    ).strip()[:_VOLCENGINE_SYSTEM_ROLE_MAX_CHARS]
+        interview_history=interview_history[-_VOLCENGINE_HISTORY_CONTEXT_CHARS:],
+    )
+    # 按实际模板长度腾出空间，保留最近问答和续聊规则。
+    prompt = _render_interviewer_prompt(**fields).strip()
+    for key in ("jd_text", "resume_text", "interview_plan", "target_company",
+                "target_title", "difficulty", "language"):
+        excess = len(prompt) - _VOLCENGINE_SYSTEM_ROLE_MAX_CHARS
+        if excess <= 0:
+            break
+        fields[key] = fields[key][:-excess]
+        prompt = _render_interviewer_prompt(**fields).strip()
+    return prompt
 
 
 def _build_interview_plan_context(plan: Any) -> str:
@@ -288,15 +299,23 @@ def _build_interview_plan_context(plan: Any) -> str:
 
 def _build_interview_history(turns: list[InterviewTurn]) -> str:
     """把已有语音面试轮次整理成给实时模型续聊的短 transcript。"""
-    lines: list[str] = []
-    for turn in turns[-12:]:
+    remaining = _VOLCENGINE_HISTORY_CONTEXT_CHARS
+    pairs: list[str] = []
+    for turn in reversed(turns):
         question = (turn.question or "").strip()
         answer = (turn.answer or "").strip()
-        if question:
-            lines.append(f"面试官：{question}")
-        if answer:
-            lines.append(f"候选人：{answer}")
-    return "\n".join(lines)
+        pair = "\n".join(part for part in (
+            f"面试官：{question}" if question else "", f"候选人：{answer}" if answer else ""
+        ) if part)
+        if not pair:
+            continue
+        if len(pair) > remaining:
+            if not pairs:
+                return pair[:remaining // 2] + "…" + pair[-(remaining - remaining // 2 - 1):]
+            break
+        pairs.append(pair)
+        remaining -= len(pair) + 1
+    return "\n".join(reversed(pairs))
 
 
 @router.websocket("/voice-session/{session_id}")
@@ -340,20 +359,11 @@ async def voice_session_ws(
     system_role = ""
     greeting = ""
     if interview_session:
-        existing_turns = (
-            db.query(InterviewTurn)
-            .filter(InterviewTurn.session_id == session_id)
-            .order_by(InterviewTurn.turn_index)
-            .all()
-        )
+        existing_turns = interview_session.turns
         # 加载对应简历内容
         resume_text = ""
         if interview_session.resume_id:
-            resume = (
-                db.query(Resume)
-                .filter(Resume.id == interview_session.resume_id)
-                .first()
-            )
+            resume = await run_in_threadpool(db.get, Resume, interview_session.resume_id)
             if resume and resume.content:
                 resume_text = _extract_resume_text(
                     resume.content if isinstance(resume.content, dict) else {}
@@ -391,15 +401,13 @@ async def voice_session_ws(
             len(greeting),
         )
 
+    bind = db.get_bind()
+    await run_in_threadpool(db.close)
     try:
         def persist_message(role: str, text: str) -> None:
             """用于持久化语音面试消息。"""
-            record_voice_interview_message(
-                db=db,
-                session_id=session_id,
-                role=role,
-                text=text,
-            )
+            with Session(bind) as writer:
+                record_voice_interview_message(db=writer, session_id=session_id, role=role, text=text)
             logger.info(
                 "voice.ws.message_persisted interview_session_id=%s role=%s chars=%d",
                 session_id,

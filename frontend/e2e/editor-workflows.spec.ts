@@ -7,7 +7,7 @@
 import { expect, test, Page } from '@playwright/test'
 import fs from 'node:fs/promises'
 
-import { registerUser, uniqueEmail } from './helpers'
+import { apiBase, cookieDomain, registerUser, uniqueEmail } from './helpers'
 
 /**
  * 注册新用户并等待进入 dashboard，供编辑页相关场景复用。
@@ -83,7 +83,7 @@ async function installEditorApiMock(
     {
       name: 'refresh_token',
       value: 'test-refresh-token',
-      domain: 'localhost',
+      domain: cookieDomain,
       path: '/',
       httpOnly: true,
       sameSite: 'Lax',
@@ -91,7 +91,7 @@ async function installEditorApiMock(
     {
       name: 'NEXT_LOCALE',
       value: 'zh',
-      domain: 'localhost',
+      domain: cookieDomain,
       path: '/',
       sameSite: 'Lax',
     },
@@ -948,6 +948,7 @@ test.describe('编辑页工作流', () => {
     await page.getByRole('button', { name: '发送快速优化' }).click()
 
     await expect(quickEditInput).toBeHidden()
+    await expect.poll(() => Boolean(releaseStream)).toBe(true)
     releaseStream?.()
   })
 
@@ -1287,7 +1288,7 @@ test.describe('编辑页工作流', () => {
         }),
       })
     })
-    await page.route('http://localhost:8000/files/test-resume.pdf', async (route) => {
+    await page.route(`${apiBase}/files/test-resume.pdf`, async (route) => {
       await route.fulfill({
         status: 200,
         headers: {

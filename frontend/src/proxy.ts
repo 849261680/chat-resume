@@ -2,7 +2,7 @@
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
 import createIntlProxy from 'next-intl/middleware'
-import { isAppLocale, routing } from './i18n/routing'
+import { isAppLocale, routing, type AppLocale } from './i18n/routing'
 import { apiUrl } from '@/lib/httpClient'
 const PROTECTED_PREFIXES = ['/dashboard', '/settings', '/interviews', '/resume', '/resumes']
 const PUBLIC_PATHS = new Set(['/login', '/register', '/', '/resume/print'])
@@ -118,7 +118,50 @@ function getPreferredLocale(request: NextRequest) {
   if (isAppLocale(cookieLocale)) return cookieLocale
 
   const acceptLanguage = request.headers.get('accept-language')?.toLowerCase() || ''
-  return acceptLanguage.includes('zh') ? 'zh' : 'en'
+  return parseAcceptedLocales(acceptLanguage)[0] ?? 'en'
+}
+
+// 用于按 Accept-Language 权重解析支持的应用语言。
+function parseAcceptedLocales(header: string): AppLocale[] {
+  const seen = new Set<AppLocale>()
+  return header
+    .split(',')
+    .map(parseAcceptedLanguageItem)
+    .filter((item): item is { locale: AppLocale; q: number; index: number } => Boolean(item))
+    .sort((left, right) => right.q - left.q || left.index - right.index)
+    .map((item) => item.locale)
+    .filter((locale) => {
+      if (seen.has(locale)) return false
+      seen.add(locale)
+      return true
+    })
+}
+
+// 用于解析单个 Accept-Language 项。
+function parseAcceptedLanguageItem(value: string, index: number) {
+  const [rawTag, ...rawParams] = value.trim().split(';')
+  const locale = normalizeLanguageTag(rawTag)
+  if (!locale) return undefined
+
+  const q = parseQualityValue(rawParams)
+  if (q <= 0) return undefined
+  return { locale, q, index }
+}
+
+// 用于把浏览器语言标签归一成应用支持的语言。
+function normalizeLanguageTag(tag: string): AppLocale | undefined {
+  const baseLocale = tag.trim().split('-')[0]
+  return isAppLocale(baseLocale) ? baseLocale : undefined
+}
+
+// 用于读取 Accept-Language 中的 q 权重。
+function parseQualityValue(params: string[]) {
+  const qParam = params.find((param) => param.trim().startsWith('q='))
+  if (!qParam) return 1
+
+  const q = Number(qParam.trim().slice(2))
+  if (Number.isNaN(q)) return 1
+  return Math.min(Math.max(q, 0), 1)
 }
 
 // 用于去除语言环境prefix。

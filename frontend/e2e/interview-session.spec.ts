@@ -5,6 +5,7 @@
  */
 
 import { expect, test, type Page } from '@playwright/test'
+import { cookieDomain } from './helpers'
 
 const authUser = {
   id: 1,
@@ -201,14 +202,14 @@ async function mockInterviewApis(page: Page) {
     {
       name: 'refresh_token',
       value: 'test-refresh-token',
-      domain: 'localhost',
+      domain: cookieDomain,
       path: '/',
       sameSite: 'Lax',
     },
     {
       name: 'NEXT_LOCALE',
       value: 'zh',
-      domain: 'localhost',
+      domain: cookieDomain,
       path: '/',
       sameSite: 'Lax',
     },
@@ -444,7 +445,10 @@ test('completed 面试报告展示行动报告结构', async ({ page }) => {
   await expect(page.getByText('AI 面试报告')).toBeVisible()
   await expect(page.getByText('报告概览')).toBeVisible()
   await expect(page.getByText('面试结论')).toBeVisible()
-  await expect(page.getByText('综合得分')).toBeVisible()
+  const overview = page.getByRole('complementary')
+  await expect(overview.getByText('AI 评估')).toBeVisible()
+  await expect(overview.getByText('80', { exact: true })).toBeVisible()
+  await expect(overview.getByText('优秀')).toBeVisible()
   await expect(page.getByText('题目数量').first()).toBeVisible()
   await expect(page.getByRole('heading', { name: '面试官评价' })).toBeVisible()
   await expect(page.getByText('关键观察')).toBeVisible()

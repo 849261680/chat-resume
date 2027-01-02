@@ -7,7 +7,6 @@ import time
 
 import httpx
 from agents.models.chatcmpl_converter import Converter
-from app.runtime.openai_agents_adapter import OpenAIAgentsStreamAdapter
 from app.services.llm.gateway import BASE_URL
 
 MODEL = "deepseek/deepseek-v4.1-flash-1214"
@@ -16,18 +15,15 @@ LIMIT = 45000
 OUTPUT = 1200
 
 
-def payload(model, context, options):
+def payload(instructions, items, settings, tools):
     """Use production SDK conversions, narrowing only the exposed tool set."""
     if URL != "https://ai-gateway.vercel.sh/v1/chat/completions":
         raise ValueError("unexpected Gateway origin")
-    adapter = OpenAIAgentsStreamAdapter()
-    agent = adapter.build_sdk_agent(model, context, options)
-    messages = Converter.items_to_messages(
-        adapter.input_items(context.messages), model=MODEL, base_url=BASE_URL + "/")
-    tool = next(t for t in agent.tools if t.name == "update_bullet")
-    return dict(model=MODEL, max_tokens=OUTPUT, temperature=agent.model_settings.temperature,
-                messages=[dict(role="system", content=agent.instructions), *messages],
-                parallel_tool_calls=agent.model_settings.parallel_tool_calls,
+    messages = Converter.items_to_messages(items, model=MODEL, base_url=BASE_URL + "/")
+    tool = next(t for t in tools if t.name == "update_bullet")
+    return dict(model=MODEL, max_tokens=OUTPUT, temperature=settings.temperature,
+                messages=[dict(role="system", content=instructions), *messages],
+                parallel_tool_calls=settings.parallel_tool_calls,
                 tools=[Converter.tool_to_openai(tool)],
                 providerOptions={"gateway": {"only": ["token-pass"]}})
 

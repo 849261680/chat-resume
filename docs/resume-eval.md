@@ -74,7 +74,7 @@ RESUME_EVAL_OPT_IN=token-pass-only backend/.venv/bin/python -m eval.resume_gate 
 
 - Prompt 源 SHA-256 为 `8080677af9522c2f3ee16c99b69b64f006fa740bff652e68746e34c56ab52ba0`。
 - 三例使用同一工具定义，SHA-256 为 `537e5234800a1b1dc1d9bc545abda061062bfb82be505648f7be0fec598612a0`。
-- 当前 Agent 通过 load_prompt 加载 YAML 指向的模板。每例另记渲染后系统提示哈希。调用生产 OpenAIAgentsStreamAdapter.build_sdk_agent 和 input_items，经已锁定的 Agents SDK Converter 转换严格工具定义和消息，禁用并行工具调用。模型固定，输出上限覆盖生产默认值。仅用现有测试流桥接非流式输出，未经过生产 SDK Runner 与 SSE。另有 frontend/e2e/resume 浏览器层，历史 7 请求验收覆盖过网页和持久化，本轮未重跑。
+- 当前 Agent 通过 load_prompt 加载 YAML 指向的模板。每例另记渲染后系统提示哈希。评测把模型注入生产 SDK Runner。网关探针用 SDK Converter 生成严格工具定义和消息，只向模型开放 update_bullet。默认离线回放，显式启用 live 时才发送合成请求。评测覆盖工具审批和执行，不经过浏览器 SSE。另有 frontend/e2e/resume 浏览器层，历史 7 请求验收覆盖过网页和持久化，本轮未重跑。
 
 本地检查工作流可使用 `uv tool run --from actionlint-py==1.7.12.25 actionlint .github/workflows/resume-eval.yml`。该检查不访问 GitHub 仓库配置，无法证明线上 Environment 的审批规则已经设置。
 

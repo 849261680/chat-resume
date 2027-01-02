@@ -363,8 +363,8 @@ class ResumeAgentPromptContextTests(unittest.TestCase):
             self.assertTrue(result["result"]["dry_run"])
             self.assertFalse((Path(memory_dir) / "7" / "resume_memory.md").exists())
 
-    def test_chat_history_replays_tool_events_as_pi_messages(self):
-        """用于验证历史消息保留 Pi 风格工具流水账。"""
+    def test_chat_history_replays_tool_events_as_sdk_items(self):
+        """用于验证历史消息保留 SDK 工具调用与结果。"""
         messages = resume_chat_history_to_messages([
             {"role": "user", "content": "我喜欢精简的简历"},
             {
@@ -389,10 +389,11 @@ class ResumeAgentPromptContextTests(unittest.TestCase):
             },
         ])
 
-        tool_result = messages[2]
-        self.assertEqual([message.role for message in messages], ["user", "assistant", "toolResult"])
-        self.assertEqual(messages[1].content[0].type, "toolCall")
-        self.assertEqual(getattr(tool_result, "tool_name", ""), "update_memory")
+        self.assertEqual([item.get("role") for item in messages[:2]], ["user", "assistant"])
+        self.assertEqual(messages[2].get("type"), "function_call")
+        self.assertEqual(messages[2].get("name"), "update_memory")
+        self.assertEqual(messages[3].get("call_id"), "call_1")
+        self.assertEqual(messages[3].get("output"), "记忆已更新")
 
     def test_memory_tools_replace_disable_and_isolate_resume_scope(self):
         """用于验证更新记忆支持替换停用并隔离不同简历。"""

@@ -16,28 +16,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from pi_agent_core import (
-    AssistantMessage,
-    StreamDoneEvent,
-    StreamResult,
-    StreamStartEvent,
-    StreamTextDeltaEvent,
-    StreamTextEndEvent,
-    StreamTextStartEvent,
-    StreamToolCallEndEvent,
-    StreamToolCallStartEvent,
-    TextContent,
-    ToolCall,
-)
-
 from app.agents.resume.agent import ResumeAgent
-from app.agents.resume.agent_loop import ResumeAgentLoop
-from app.agents.resume.run_lifecycle import ResumeRunLifecycle
-from app.agents.resume.turn_context import ResumeTurnContextBuilder
-from app.agents.resume.tool_execution import ResumeToolExecutionStage
+from evals.run_local import ScriptedModel, text_message as _text_msg, tool_message
 
-
-# ── 测试用简历 ──────────────────────────────────────────────
 
 SAMPLE_RESUME: dict[str, Any] = {
     "personal_info": {"name": "张三", "email": "z@s.com"},
@@ -68,125 +49,24 @@ SAMPLE_RESUME: dict[str, Any] = {
 # ── Mock LLM 流构造工具 ─────────────────────────────────────
 
 
-class FakeStream:
-    """用于给 ResumeAgentLoop 提供确定性模型事件。"""
-
-    def __init__(self, messages: list[AssistantMessage]):
-        """用于保存模型消息序列。"""
-        self.messages = list(messages)
-        self.contexts: list[Any] = []
-        self.calls = 0
-        self.tool_names_seen: list[list[str]] = []
-
-    async def __call__(self, model, context, options) -> StreamResult:
-        """用于返回 pi-agent-core stream result。"""
-        self.contexts.append(context)
-        self.tool_names_seen.append(
-            [t.name for t in context.tools] if context.tools else []
-        )
-        message = self.messages[self.calls]
-        self.calls += 1
-        events = self._events_for(message)
-
-        async def events_iter():
-            for event in events:
-                yield event
-
-        async def result():
-            return message
-
-        return {"events": events_iter(), "result": result}
-
-    @staticmethod
-    def _events_for(message: AssistantMessage) -> list[Any]:
-        """用于把完整 assistant message 转换成测试流事件。"""
-        events: list[Any] = [StreamStartEvent(partial=message)]
-        for index, block in enumerate(message.content):
-            if isinstance(block, TextContent):
-                events.extend([
-                    StreamTextStartEvent(content_index=index, partial=message),
-                    StreamTextDeltaEvent(
-                        content_index=index, delta=block.text, partial=message,
-                    ),
-                    StreamTextEndEvent(
-                        content_index=index, content=block.text, partial=message,
-                    ),
-                ])
-            if isinstance(block, ToolCall):
-                events.extend([
-                    StreamToolCallStartEvent(content_index=index, partial=message),
-                    StreamToolCallEndEvent(
-                        content_index=index, tool_call=block, partial=message,
-                    ),
-                ])
-        events.append(StreamDoneEvent(reason=message.stop_reason, message=message))
-        return events
-
-
-def _text_msg(text: str) -> AssistantMessage:
-    """构造纯文本 assistant message。"""
-    return AssistantMessage(content=[TextContent(text=text)], stop_reason="stop")
-
-
-def _tool_msg(tool_name: str, arguments: dict[str, Any]) -> AssistantMessage:
-    """构造包含单个 tool_call 的 assistant message。"""
-    tc = ToolCall(id="call_test", name=tool_name, arguments=arguments)
-    return AssistantMessage(content=[TextContent(text=""), tc], stop_reason="toolUse")
-
-
-# ── 轨迹运行辅助 ─────────────────────────────────────────────
+def _tool_msg(tool_name: str, arguments: dict[str, Any]) -> list[Any]:
+    """构造一轮 SDK 工具调用。"""
+    return tool_message(tool_name, "call_test", arguments)
 
 
 async def _run_trajectory(
     user_message: str,
     *,
     resume_content: dict[str, Any] | None = None,
-    llm_messages: list[AssistantMessage],
+    llm_messages: list[list[Any]],
 ) -> dict[str, Any]:
     """运行一次 Agent 轨迹并收集工具调用记录。"""
-    fake_stream = FakeStream(llm_messages)
-    agent = ResumeAgent()
-    stage = ResumeToolExecutionStage()
-    loop = ResumeAgentLoop(
-        stream_fn=fake_stream,
-        tool_stage=stage,
-    )
-    builder = ResumeTurnContextBuilder(tool_stage=stage)
-    state = ResumeRunLifecycle.new_stream_state()
-    executed_tools: list[dict[str, Any]] = []
-    context = {"resume_content": resume_content or SAMPLE_RESUME}
-
-    pi_context, prompts, config = builder.build_loop_inputs(
-        agent=agent.definition,
-        user_message=user_message,
-        context=context,
-        conversation_history=[],
-        run_id="run_traj_test",
-        confirmation_queue=None,
-        event_queue=None,
-        event_callback=None,
-        executed_tools=executed_tools,
-        stream_state=state,
-    )
-
-    await loop.run(
-        agent=agent.definition,
-        run_id="run_traj_test",
-        pi_context=pi_context,
-        prompts=prompts,
-        config=config,
-        context=context,
-        confirmation_queue=None,
-        event_queue=None,
-        event_callback=None,
-        state=state,
-        executed_tools=executed_tools,
-        model_name="test-model",
-    )
-
+    fake_stream = ScriptedModel(llm_messages)
+    agent = ResumeAgent(sdk_model=fake_stream)
+    result = await agent.optimize(user_message, resume_content or SAMPLE_RESUME)
     return {
-        "content": "".join(state.get("response_parts", [])),
-        "tool_calls": executed_tools,
+        "content": result["content"],
+        "tool_calls": result["tool_calls"],
         "llm_call_count": fake_stream.calls,
         "tool_names_seen": fake_stream.tool_names_seen,
     }

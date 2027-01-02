@@ -4,7 +4,7 @@
 
 Chat Resume 是一个展示 Agent 工程能力的 AI 求职工作台：从上传简历、解析目标 JD、结构化工具调用、用户确认式 diff 修改，到导出和语音模拟面试，串成一条完整求职闭环。
 
-- OpenAI Agents SDK 驱动的 ReAct runtime
+- OpenAI Agents SDK 原生工具循环与人工审批
 - 结构化 tool calling
 - Human-in-the-loop diff confirmation gate
 - SSE 流式工具事件
@@ -17,7 +17,7 @@ Chat Resume 是一个展示 Agent 工程能力的 AI 求职工作台：从上传
 - 简历上传解析：支持 PDF、DOC、DOCX、TXT，后台解析后生成结构化简历。
 - 简历编辑工作台：结构化编辑、实时预览、自动保存、布局配置、一页适配和导出。
 - JD 管理：保存目标公司、目标岗位和 JD 文本，支持 JD 图片 OCR。
-- Resume Agent：基于当前简历、目标 JD 和对话上下文进行 ReAct 式工具调用。
+- Resume Agent：基于当前简历、目标 JD 和对话上下文调用工具，使用 SDK RunState 恢复用户批准或拒绝后的执行。
 - 用户确认式改写：所有修改类工具先展示 diff，用户确认后才写入简历。
 - JD 匹配摘要：同一个工具返回命中关键词、缺失关键词、已确认改动、待补充事实提示和优先补强 Top gaps。
 - 模拟面试：基于简历和目标岗位创建语音面试 session，保存问答并生成报告。

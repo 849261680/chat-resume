@@ -16,18 +16,7 @@ async def publish_resume_runtime_event(
     event: ResumeStreamEvent,
 ) -> None:
     """用于同时发布 runtime callback 和可选 SSE 队列事件。"""
-    emit_resume_runtime_event(event_callback, event)
-    if event_queue is not None:
-        await event_queue.put(event)
-
-
-def emit_resume_runtime_event(
-    event_callback: RuntimeEventCallback | None,
-    event: ResumeStreamEvent,
-) -> None:
-    """用于向调用方 callback 发布 Resume Agent runtime 事件。"""
     if event_callback is not None:
         event_callback(event)
-
-
-__all__ = ["emit_resume_runtime_event", "publish_resume_runtime_event"]
+    if event_queue is not None:
+        await event_queue.put(event)

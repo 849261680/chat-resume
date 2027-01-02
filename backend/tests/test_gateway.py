@@ -70,10 +70,8 @@ def test_missing_credentials(monkeypatch):
 async def test_agent_quota(monkeypatch, caplog):
     """使用真实 OpenAI 客户端，额度耗尽时禁止重试和明文错误。"""
     from openai import RateLimitError
-    from pi_agent_core import SimpleStreamOptions
-    from app.agents.resume.agent import ResumeAgent
     from app.runtime.openai_agents_adapter import (
-        OpenAIAgentsStreamAdapter, build_openai_agents_loop_config,
+        ModelProvider, normalized_openai_agents_provider, openai_agents_chat_model_name,
     )
 
     seen = []
@@ -85,17 +83,16 @@ async def test_agent_quota(monkeypatch, caplog):
         return httpx.Response(429, json={"error": {"message": "fixture-only"}})
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", reject)
-    loop = build_openai_agents_loop_config(ResumeAgent().definition)
-    assert loop.api_key is None
-    model = loop.model
-    adapter = OpenAIAgentsStreamAdapter()
-    config = adapter.run_config(model, SimpleStreamOptions(api_key="ignored"))
-    assert config.tracing_disabled and model.api == "chat_completions"
+    provider = normalized_openai_agents_provider()
+    name = openai_agents_chat_model_name()
+    adapter = ModelProvider()
+    config = adapter.run_config(provider, name)
+    assert config.tracing_disabled and provider == "gateway"
     assert adapter.client is not None
     async with adapter.client as client:
         with pytest.raises(RateLimitError) as error:
             await client.chat.completions.create(
-                model=model.id, stream=True, messages=[{"role": "user", "content": "Hi"}],
+                model=name, stream=True, messages=[{"role": "user", "content": "Hi"}],
             )
     assert seen == [("https://ai-gateway.vercel.sh/v1/chat/completions", "fixture/chat")]
     assert "fixture-only" not in str(error.value) + caplog.text
@@ -122,3 +119,54 @@ async def test_gateway_vision_and_review(monkeypatch):
     async with ChatService(feature="resume_review") as chat:
         await chat.chat_completion(messages=[{"role": "user", "content": "Hi"}])
     assert seen == ["fixture/vision", "fixture/review"]
+
+
+@pytest.mark.asyncio
+async def test_sdk_gateway_approval_roundtrip(monkeypatch):
+    """Real SDK, HTTP serialization and replay with only the network replaced."""
+    import asyncio
+    from app.agents.resume.agent import ResumeAgent
+    from evals.run_local import sample_resume
+
+    requests = []
+    proposal = {"section": "work_experience", "item_id": "work_1", "bullet_id": "hl_1",
+                "text": "维护多个后台服务，支撑日活 10 万用户", "reason": "补充已确认业务规模"}
+
+    async def respond(self, request):
+        """Stream split arguments, then the answer to the approved tool result."""
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["model"] == "fixture/chat" and body["stream"]
+        assert body["parallel_tool_calls"] is False
+        args = json.dumps(proposal)
+        chunks = [
+            {"role": "assistant", "tool_calls": [{"index": 0, "id": "edit", "type": "function",
+             "function": {"name": "update_bullet", "arguments": args[:20]}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": args[20:]}}]},
+        ] if len(requests) == 1 else [{"role": "assistant", "content": "收到"}, {"content": "。"}]
+        finish = "tool_calls" if len(requests) == 1 else "stop"
+        base = dict(id=f"chatcmpl-{len(requests)}", object="chat.completion.chunk", created=12, model="fixture/chat")
+        frames: list[dict] = [dict(base, choices=[dict(index=0, delta=d, finish_reason=None)]) for d in chunks]
+        frames.append(dict(base, choices=[dict(index=0, delta={}, finish_reason=finish)]))
+        frames.append(dict(base, choices=[], usage=dict(prompt_tokens=5, completion_tokens=3, total_tokens=8)))
+        wire = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames) + "data: [DONE]\n\n"
+        return httpx.Response(200, content=wire, headers={"content-type": "text/event-stream"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    resume = sample_resume()
+    review = asyncio.Queue()
+    events = []
+    history = [{"role": "user", "content": "之前"}, {"role": "assistant", "content": "你好"}]
+    async for event in ResumeAgent().optimize_stream(
+        "优化工作经历，实际支撑日活 10 万用户", resume, history, confirmation_queue=review,
+    ):
+        events.append(event)
+        if event.get("tool_pending"):
+            assert resume["work_experience"][0]["highlights"][0]["text"] == "维护多个后台服务"
+            review.put_nowait(True)
+    assert len(requests) == 2
+    assert requests[1]["messages"][-1]["tool_call_id"] == "edit"
+    assert resume["work_experience"][0]["highlights"][0]["text"] == proposal["text"]
+    assert sum(bool(e.get("tool_confirmed")) for e in events) == 1
+    assert "".join(e.get("content", "") for e in events).endswith("收到。")
+    assert next(e for e in events if e.get("llm_response"))["usage"]["total_tokens"] == 16

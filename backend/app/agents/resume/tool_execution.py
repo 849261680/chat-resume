@@ -10,7 +10,6 @@ from copy import deepcopy
 from time import perf_counter
 from typing import Any
 
-from pi_agent_core import AgentToolResult, TextContent
 
 from app.agents.resume.observability import increment_unique_counter
 from app.agents.resume.stream_events import (
@@ -25,22 +24,13 @@ from app.agents.resume.stream_events import (
 )
 from app.agents.resume.event_publisher import publish_resume_runtime_event
 from app.agents.resume.sdk_tool_lifecycle import SdkToolApprovalState
-from app.agents.resume.tool_execution_flow import ResumeToolExecutionFlow
-from app.agents.resume.tool_lifecycle import (
-    ResumeToolLifecycleRequest,
-    ResumeToolLifecycleRunner,
-    ResumeToolLifecycleStart,
-)
 from app.infra.config import settings
 from app.runtime.contracts import AgentDefinition, RuntimeEventCallback
 from app.runtime.tool_confirmation import ToolConfirmationPolicy
 from app.tools.resume.bullet_review import REVIEW_ERRORS, bullet_target
 from app.tools.resume.registry import normalize_resume_tool_input
-from app.types.stream import ResumeStreamEvent
 
 logger = logging.getLogger("app.agents.resume.runtime")
-
-_TOOL_ARGUMENTS_PARSE_ERROR_KEY = "__tool_arguments_parse_error"
 
 
 def _decision_notice(locale: str, feedback: str | None) -> str:
@@ -76,17 +66,6 @@ class ResumeToolExecutionStage:
         """用于初始化工具确认策略。"""
         self.confirmation_policy = confirmation_policy or ToolConfirmationPolicy()
 
-    async def execute_lifecycle(
-        self,
-        request: ResumeToolLifecycleRequest,
-    ) -> AgentToolResult:
-        """用于通过单一请求对象执行完整工具调用生命周期。"""
-        output = await ResumeToolLifecycleRunner(self, self.confirmation_policy).run(request)
-        return AgentToolResult(
-            content=[TextContent(text=output)],
-            details=self.tool_result_details(output),
-        )
-
     async def execute_tool_result(
         self,
         *,
@@ -101,50 +80,35 @@ class ResumeToolExecutionStage:
         event_callback: RuntimeEventCallback | None,
         executed_tools: list[dict[str, Any]],
         stream_state: dict[str, Any],
-    ) -> AgentToolResult:
-        """用于执行工具并包装成 pi-agent-core 的工具结果。"""
-        return await self.execute_lifecycle(
-            ResumeToolLifecycleRequest(
-                agent=agent,
-                run_id=run_id,
-                call_id=call_id,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                context=context,
-                confirmation_queue=confirmation_queue,
-                event_queue=event_queue,
-                event_callback=event_callback,
-                executed_tools=executed_tools,
-                stream_state=stream_state,
+    ) -> str:
+        """只执行免审批工具或已由 SDK 批准且与预览一致的调用。"""
+        approval = SdkToolApprovalState(context)
+        blocked = approval.pop_preapproval_output(call_id)
+        if blocked is not None:
+            return blocked
+        needs_review = self.confirmation_policy.before_tool_call(
+            confirmation_queue=confirmation_queue, tool_name=tool_name,
+            auto_execute_tool_names=agent.auto_execute_tool_names,
+        ).requires_confirmation
+        call = self.tool_call_payload(call_id, tool_name, tool_input)
+        started = perf_counter()
+        if needs_review:
+            preview = approval.preview(call_id)
+            if not approval.consume_approved(call_id) or not preview or preview["tool_call"] != call:
+                raise RuntimeError("Missing or mismatched SDK approval")
+        else:
+            self.record_tool_requested(stream_state, call_id)
+            self.trace_tool_requested(agent, run_id, call_id, tool_name, tool_input, False)
+            await self.publish_visible_tool_call_once(
+                call_id=call_id, tool_name=tool_name, tool_input=tool_input,
+                event_queue=event_queue, event_callback=event_callback, stream_state=stream_state,
             )
+        return await self.run_confirmed_tool(
+            agent=agent, run_id=run_id, call_id=call_id, tool_name=tool_name, tool_call=call,
+            context=context, event_queue=event_queue, event_callback=event_callback,
+            executed_tools=executed_tools, tool_started_at=started, stream_state=stream_state,
+            needs_confirmation=needs_review,
         )
-
-    @staticmethod
-    def tool_result_details(output: str) -> Any:
-        """用于把 JSON 工具输出转换成可读的 details。"""
-        try:
-            parsed = json.loads(output)
-        except json.JSONDecodeError:
-            return output
-        if isinstance(parsed, dict):
-            return parsed
-        return output
-
-    async def run_sdk_approved_tool_call(
-        self,
-        request: ResumeToolLifecycleRequest,
-        lifecycle_start: ResumeToolLifecycleStart,
-    ) -> str:
-        """用于把 SDK 已确认工具流交给执行流对象。"""
-        return await ResumeToolExecutionFlow(self).run_sdk_approved(request, lifecycle_start)
-
-    async def run_requested_tool_call(
-        self,
-        request: ResumeToolLifecycleRequest,
-        lifecycle_start: ResumeToolLifecycleStart,
-    ) -> str:
-        """用于把普通 requested 工具流交给执行流对象。"""
-        return await ResumeToolExecutionFlow(self).run_requested(request, lifecycle_start)
 
     async def prepare_sdk_tool_approval(
         self,
@@ -226,7 +190,7 @@ class ResumeToolExecutionStage:
         assert confirmation_queue is not None
         preview = SdkToolApprovalState(context).preview(call_id)
         if preview is None:
-            return True, None
+            raise RuntimeError("Missing SDK approval preview")
         tool_call = preview["tool_call"]
         tool_input = preview["tool_input"]
         # The SDK can prepare multiple proposals before the first decision arrives.
@@ -242,7 +206,7 @@ class ResumeToolExecutionStage:
             event_callback=event_callback,
             stream_state=stream_state,
         )
-        await self.publish_event(
+        await publish_resume_runtime_event(
             event_queue=event_queue,
             event_callback=event_callback,
             event=tool_pending_event(
@@ -308,226 +272,6 @@ class ResumeToolExecutionStage:
             content=_decision_notice(context.get("locale", "zh"), confirmation_result.feedback),
         )
         return False, rejected_error
-
-    async def publish_invalid_tool_arguments(
-        self,
-        *,
-        agent: AgentDefinition,
-        run_id: str,
-        call_id: str,
-        tool_name: str,
-        tool_input: dict[str, Any],
-        context: dict[str, Any],
-        event_queue: asyncio.Queue[Any] | None,
-        event_callback: RuntimeEventCallback | None,
-        executed_tools: list[dict[str, Any]],
-        tool_started_at: float,
-        stream_state: dict[str, Any],
-    ) -> str:
-        """用于把坏工具参数发布为可恢复工具错误。"""
-        parse_error = tool_input.get(_TOOL_ARGUMENTS_PARSE_ERROR_KEY)
-        message = self.invalid_tool_arguments_message(tool_name, parse_error)
-        result = {
-            "success": False,
-            "error": {
-                "type": "invalid_arguments_json",
-                "message": message,
-                "recoverable": True,
-            },
-            "message": message,
-        }
-        tool_result = {
-            "tool_name": tool_name,
-            "result": result,
-            "display_message": message,
-            "qr_image": None,
-            "updated_section_name": None,
-        }
-        self.trace_tool_executed(
-            agent,
-            run_id,
-            call_id,
-            tool_name,
-            tool_result,
-            tool_started_at,
-        )
-        self.record_tool_executed(stream_state, call_id)
-        executed_tools.append(self.executed_tool_summary(tool_result, result))
-        await self.publish_tool_result(
-            call_id=call_id,
-            tool_name=tool_name,
-            tool_result=tool_result,
-            result=result,
-            display_message=message,
-            event_queue=event_queue,
-            event_callback=event_callback,
-            executed_tools=executed_tools,
-            context=context,
-            needs_confirmation=False,
-        )
-        return json.dumps(result, ensure_ascii=False)
-
-    async def maybe_confirm_tool(
-        self,
-        *,
-        agent: AgentDefinition,
-        run_id: str,
-        call_id: str,
-        tool_name: str,
-        tool_input: dict[str, Any],
-        tool_call: dict[str, Any],
-        context: dict[str, Any],
-        confirmation_queue: asyncio.Queue | None,
-        event_queue: asyncio.Queue[Any] | None,
-        event_callback: RuntimeEventCallback | None,
-        executed_tools: list[dict[str, Any]],
-        needs_confirmation: bool,
-        tool_started_at: float,
-        stream_state: dict[str, Any],
-    ) -> dict[str, Any] | str | None:
-        """用于在需要时预览工具 diff 并等待用户确认。"""
-        if not needs_confirmation:
-            return None
-        assert confirmation_queue is not None
-        preview_context = dict(context)
-        preview_context["resume_content"] = deepcopy(context.get("resume_content"))
-        preview_context["dry_run"] = True
-        preview_result = await self.call_tool_executor(
-            agent=agent,
-            tool_call=tool_call,
-            context=preview_context,
-        )
-        diff_summary = preview_result.get("display_message") or "执行完成"
-        result = preview_result.get("result", {})
-        diff_items = result.get("diff_items", []) if isinstance(result, dict) else []
-        self.trace_tool_preview(agent, run_id, call_id, tool_name, preview_result)
-        if self.is_tool_failure(preview_result):
-            display_message = preview_result.get("display_message")
-            self.trace_tool_executed(
-                agent,
-                run_id,
-                call_id,
-                tool_name,
-                preview_result,
-                tool_started_at,
-            )
-            self.record_tool_executed(stream_state, call_id)
-            if self.is_hidden_preview_failure(preview_result):
-                return json.dumps(result, ensure_ascii=False)
-            await self.publish_visible_tool_call_once(
-                call_id=call_id,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                event_queue=event_queue,
-                event_callback=event_callback,
-                stream_state=stream_state,
-            )
-            executed_tools.append(self.executed_tool_summary(preview_result, result))
-            await self.publish_tool_result(
-                call_id=call_id,
-                tool_name=tool_name,
-                tool_result=preview_result,
-                result=result,
-                display_message=display_message,
-                event_queue=event_queue,
-                event_callback=event_callback,
-                executed_tools=executed_tools,
-                context=context,
-                needs_confirmation=False,
-            )
-            return json.dumps(result, ensure_ascii=False)
-        await self.publish_visible_tool_call_once(
-            call_id=call_id,
-            tool_name=tool_name,
-            tool_input=tool_input,
-            event_queue=event_queue,
-            event_callback=event_callback,
-            stream_state=stream_state,
-        )
-        await self.publish_event(
-            event_queue=event_queue,
-            event_callback=event_callback,
-            event=tool_pending_event(
-                call_id=call_id,
-                tool_id=tool_name,
-                tool_call=tool_call,
-                tool_display_name=preview_result["tool_name"],
-                tool_input=tool_input,
-                diff_summary=diff_summary,
-                diff_items=diff_items,
-                tool_calls=executed_tools,
-            ),
-        )
-        wait_started_at = perf_counter()
-        decision = await self.confirmation_policy.wait_for_decision(confirmation_queue)
-        confirmation_wait_ms = round((perf_counter() - wait_started_at) * 1000, 2)
-        stream_state["confirmation_wait_ms"] += confirmation_wait_ms
-        confirmation_result = self.confirmation_policy.after_tool_decision(
-            confirmed=decision.confirmed,
-            feedback=decision.feedback,
-        )
-        self.trace_tool_confirmation(
-            agent,
-            run_id,
-            call_id,
-            tool_name,
-            preview_result["tool_name"],
-            confirmation_result.confirmed,
-            confirmation_wait_ms,
-            confirmation_result.terminate_turn,
-        )
-        if confirmation_result.confirmed:
-            return preview_result
-        rejected_error = _rejection_message(context, tool_name, tool_input, confirmation_result.feedback)
-        rejected = {
-            "success": False,
-            "error": rejected_error,
-            "feedback": confirmation_result.feedback,
-            "recoverable": bool(confirmation_result.feedback),
-        }
-        await self.publish_rejected_tool(
-            agent=agent,
-            run_id=run_id,
-            call_id=call_id,
-            tool_name=tool_name,
-            tool_display_name=preview_result["tool_name"],
-            diff_summary=diff_summary,
-            diff_items=diff_items,
-            result=rejected,
-            event_queue=event_queue,
-            event_callback=event_callback,
-            executed_tools=executed_tools,
-            tool_started_at=tool_started_at,
-            stream_state=stream_state,
-        )
-        await self.publish_terminal_text(
-            agent=agent,
-            run_id=run_id,
-            stream_state=stream_state,
-            event_queue=event_queue,
-            event_callback=event_callback,
-            content=_decision_notice(context.get("locale", "zh"), confirmation_result.feedback),
-        )
-        return json.dumps(rejected, ensure_ascii=False)
-
-    async def maybe_block_auto_execute_tool(
-        self,
-        *,
-        agent: AgentDefinition,
-        run_id: str,
-        call_id: str,
-        tool_name: str,
-        tool_input: dict[str, Any],
-        tool_call: dict[str, Any],
-        context: dict[str, Any],
-        event_queue: asyncio.Queue[Any] | None,
-        event_callback: RuntimeEventCallback | None,
-        executed_tools: list[dict[str, Any]],
-        needs_confirmation: bool,
-        tool_started_at: float,
-    ) -> str | None:
-        """用于兼容旧的免确认预执行扩展点。"""
-        return None
 
     async def run_confirmed_tool(
         self,
@@ -618,7 +362,7 @@ class ResumeToolExecutionStage:
             content_preview=self.preview_text(content),
             content_chars=len(content),
         )
-        await self.publish_event(
+        await publish_resume_runtime_event(
             event_queue=event_queue,
             event_callback=event_callback,
             event=text_delta_event(content=content),
@@ -635,7 +379,7 @@ class ResumeToolExecutionStage:
     ) -> None:
         """用于发布可见的工具开始事件。"""
         tool_call = self.tool_call_payload(call_id, tool_name, tool_input)
-        await self.publish_event(
+        await publish_resume_runtime_event(
             event_queue=event_queue,
             event_callback=event_callback,
             event=tool_call_event(
@@ -726,7 +470,7 @@ class ResumeToolExecutionStage:
                 display_message=display_message,
                 context=context,
             )
-        await self.publish_event(
+        await publish_resume_runtime_event(
             event_queue=event_queue,
             event_callback=event_callback,
             event=event,
@@ -760,7 +504,7 @@ class ResumeToolExecutionStage:
             tool_display_name=tool_display_name,
             latency_ms=round((perf_counter() - tool_started_at) * 1000, 2),
         )
-        await self.publish_event(
+        await publish_resume_runtime_event(
             event_queue=event_queue,
             event_callback=event_callback,
             event=tool_rejected_event(
@@ -973,20 +717,6 @@ class ResumeToolExecutionStage:
         )
 
     @staticmethod
-    async def publish_event(
-        *,
-        event_queue: asyncio.Queue[Any] | None,
-        event_callback: RuntimeEventCallback | None,
-        event: ResumeStreamEvent,
-    ) -> None:
-        """用于发布 runtime 事件。"""
-        await publish_resume_runtime_event(
-            event_queue=event_queue,
-            event_callback=event_callback,
-            event=event,
-        )
-
-    @staticmethod
     def remember_visible_tool_call(state: dict[str, Any], call_id: str) -> bool:
         """用于记录工具调用是否已经展示。"""
         visible_call_ids = state.setdefault("visible_tool_call_ids", set())
@@ -1051,21 +781,6 @@ class ResumeToolExecutionStage:
                 return True
             message = result.get("message") or error or message
         return isinstance(message, str) and "新旧" in message and "未执行修改" in message
-
-    @staticmethod
-    def has_tool_argument_parse_error(tool_input: dict[str, Any]) -> bool:
-        """用于判断工具参数是否来自 provider JSON 解析错误。"""
-        return isinstance(tool_input.get(_TOOL_ARGUMENTS_PARSE_ERROR_KEY), dict)
-
-    @classmethod
-    def invalid_tool_arguments_message(cls, tool_name: str, parse_error: Any) -> str:
-        """用于生成可回灌给模型的坏参数错误信息。"""
-        detail = ""
-        if isinstance(parse_error, dict):
-            detail = cls.preview_text(parse_error.get("message"))
-        if detail:
-            return f"{tool_name} 工具参数不是合法 JSON，无法执行：{detail}"
-        return f"{tool_name} 工具参数不是合法 JSON，无法执行。"
 
     @staticmethod
     def tool_success(tool_result: dict[str, Any]) -> bool | None:

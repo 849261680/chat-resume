@@ -4,33 +4,13 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
-from pi_agent_core import (
-    AgentContext,
-    AgentTool,
-    AgentToolSchema,
-    AssistantMessage,
-    Model,
-    SimpleStreamOptions,
-    StreamDoneEvent,
-    StreamStartEvent,
-    StreamTextDeltaEvent,
-    StreamTextEndEvent,
-    StreamTextStartEvent,
-    StreamToolCallEndEvent,
-    StreamToolCallStartEvent,
-    TextContent,
-    ToolCall,
-    UserMessage,
-)
-from pi_agent_core.types import StreamResult
 from openai.types.responses import ResponseFunctionToolCall
 from openai.types.responses import (
     Response,
@@ -57,12 +37,8 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.agents.resume.agent import ResumeAgent  # noqa: E402
-from app.agents.resume.observability import (  # noqa: E402
-    bind_observability_state,
-    reset_observability_state,
-)
 from app.agents.resume.runtime import ResumeAgentRuntime  # noqa: E402
-from app.runtime.openai_agents_adapter import OpenAIAgentsStreamAdapter  # noqa: E402
+
 
 
 @dataclass
@@ -76,116 +52,30 @@ class EvalResult:
     error: str = ""
 
 
-class ScriptedStream:
-    """用于给 ResumeAgentRuntime 提供确定性模型输出。"""
+class ScriptedModel(OpenAIAgentsModel):
+    """在 SDK 模型边界提供确定性输出，工具与审批仍由真实 Runner 处理。"""
 
-    def __init__(self, messages: list[AssistantMessage]):
-        """用于保存预设 assistant 消息。"""
-        self.messages = list(messages)
+    def __init__(self, messages: list[list[Any]]):
+        """保存每轮原生输出并记录实际请求。"""
+        self.messages = messages
+        self.inputs: list[Any] = []
+        self.tool_names_seen: list[list[str]] = []
         self.calls = 0
 
-    async def __call__(
-        self,
-        _model: Model,
-        _context: AgentContext,
-        _options: SimpleStreamOptions,
-    ) -> StreamResult:
-        """用于返回 pi-agent-core StreamResult。"""
-        message = self.messages[self.calls]
+    async def get_response(self, system_instructions, input, model_settings, tools, *args, **kwargs) -> ModelResponse:
+        """消费一轮脚本，拒绝未计划的模型调用。"""
+        self.inputs.append(input)
+        self.tool_names_seen.append([tool.name for tool in tools])
+        output = await self.next_output(system_instructions, input, model_settings, tools)
         self.calls += 1
-        events = self.events_for(message)
+        return ModelResponse(output=output, usage=OpenAIAgentsUsage(input_tokens=1, output_tokens=1, total_tokens=2),
+                             response_id=f"resp_eval_{self.calls}")
 
-        async def events_iter():
-            """用于按顺序产出预设流事件。"""
-            for event in events:
-                yield event
+    async def next_output(self, instructions, items, settings, tools) -> list[Any]:
+        """允许隔离的网关评测使用相同的 SDK 模型接口。"""
+        return self.messages[self.calls]
 
-        async def result():
-            """用于返回完整 assistant 消息。"""
-            return message
-
-        return {"events": events_iter(), "result": result}
-
-    @staticmethod
-    def events_for(message: AssistantMessage) -> list[Any]:
-        """用于把完整 assistant 消息转换成流事件。"""
-        events: list[Any] = [StreamStartEvent(partial=message)]
-        for index, block in enumerate(message.content):
-            if isinstance(block, TextContent):
-                events.extend([
-                    StreamTextStartEvent(content_index=index, partial=message),
-                    StreamTextDeltaEvent(content_index=index, delta=block.text, partial=message),
-                    StreamTextEndEvent(content_index=index, content=block.text, partial=message),
-                ])
-            if isinstance(block, ToolCall):
-                events.extend([
-                    StreamToolCallStartEvent(content_index=index, partial=message),
-                    StreamToolCallEndEvent(content_index=index, tool_call=block, partial=message),
-                ])
-        events.append(StreamDoneEvent(reason=message.stop_reason, message=message))
-        return events
-
-
-class GuardrailRejectModel(OpenAIAgentsModel):
-    """用于模拟 SDK 模型先输出坏工具参数再恢复。"""
-
-    def __init__(self):
-        """用于初始化调用记录。"""
-        self.calls = 0
-        self.tool_executed = False
-
-    async def get_response(
-        self,
-        system_instructions: str | None,
-        input: str | list[Any],
-        model_settings: Any,
-        tools: list[Any],
-        output_schema: Any,
-        handoffs: list[Any],
-        tracing: Any,
-        *,
-        previous_response_id: str | None = None,
-        conversation_id: str | None = None,
-        prompt: Any = None,
-    ) -> ModelResponse:
-        """用于生成 SDK Runner 可消费的 ModelResponse。"""
-        del system_instructions, input, model_settings, tools, output_schema
-        del handoffs, tracing, previous_response_id, conversation_id, prompt
-
-        self.calls += 1
-        if self.calls == 1:
-            output = [
-                    ResponseFunctionToolCall(
-                        id="fc_eval_bad",
-                        call_id="call_eval_bad",
-                        name="update_bullet",
-                        arguments="{bad-json",
-                        type="function_call",
-                    )
-                ]
-        else:
-            output = [
-                ResponseOutputMessage(
-                    id="msg_eval_guardrail",
-                    role="assistant",
-                    status="completed",
-                    type="message",
-                    content=[
-                        ResponseOutputText(
-                            annotations=[],
-                            text="工具参数已被拦截。",
-                            type="output_text",
-                        )
-                    ],
-                )
-            ]
-        return ModelResponse(
-            output=output,
-            usage=OpenAIAgentsUsage(input_tokens=1, output_tokens=1, total_tokens=2),
-            response_id=f"resp_eval_guardrail_{self.calls}",
-        )
-
-    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:
+    async def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         """用于生成 SDK streaming events。"""
         model_response = await self.get_response(*args, **kwargs)
         response = Response(
@@ -305,17 +195,26 @@ def sample_resume() -> dict[str, Any]:
     }
 
 
-def text_message(text: str) -> AssistantMessage:
-    """用于构造文本 assistant 消息。"""
-    return AssistantMessage(content=[TextContent(text=text)], stop_reason="stop")
+def text_message(text: str) -> list[Any]:
+    """构造 SDK 文本输出。"""
+    return [ResponseOutputMessage(id="msg_eval", role="assistant", status="completed", type="message",
+                                  content=[ResponseOutputText(annotations=[], text=text, type="output_text")])]
 
 
-def tool_message(name: str, call_id: str, args: dict[str, Any]) -> AssistantMessage:
-    """用于构造工具调用 assistant 消息。"""
-    return AssistantMessage(
-        content=[ToolCall(id=call_id, name=name, arguments=args)],
-        stop_reason="toolUse",
-    )
+def tool_message(name: str, call_id: str, args: dict[str, Any]) -> list[Any]:
+    """构造 SDK 函数调用输出。"""
+    return [ResponseFunctionToolCall(call_id=call_id, name=name, type="function_call",
+                                     arguments=json.dumps(args, ensure_ascii=False))]
+
+
+class GuardrailRejectModel(ScriptedModel):
+    """首轮输出损坏的 JSON，第二轮返回文本。"""
+
+    def __init__(self):
+        """避免在测试中调用外部模型。"""
+        super().__init__([[ResponseFunctionToolCall(call_id="invalid", name="update_bullet",
+                                                    arguments="{bad-json", type="function_call")],
+                          text_message("工具参数已被拦截。")])
 
 
 async def eval_avatar_not_in_prompt() -> EvalResult:
@@ -339,7 +238,7 @@ async def eval_avatar_not_in_prompt() -> EvalResult:
 async def eval_reject_diff_keeps_resume_unchanged() -> EvalResult:
     """用于验证用户拒绝 diff 后不修改简历。"""
     agent = ResumeAgent()
-    agent.runtime = ResumeAgentRuntime(stream_fn=ScriptedStream([
+    agent.runtime = ResumeAgentRuntime(sdk_model=ScriptedModel([
         tool_message(
             "update_bullet",
             "call_eval_reject",
@@ -378,45 +277,11 @@ async def eval_reject_diff_keeps_resume_unchanged() -> EvalResult:
 async def eval_invalid_tool_json_guardrail() -> EvalResult:
     """用于验证 SDK guardrail 会拦截非法工具 JSON。"""
     model = GuardrailRejectModel()
-    adapter = OpenAIAgentsStreamAdapter(sdk_model=model)
-
-    async def execute_tool(_call_id: str, _params: dict[str, Any]) -> Any:
-        """用于确保 guardrail 触发时业务工具不执行。"""
-        model.tool_executed = True
-        return None
-
-    context = AgentContext(
-        system_prompt="你是简历优化 Agent。",
-        messages=[UserMessage(content=[TextContent(text="优化项目 bullet")])],
-        tools=[
-            AgentTool(
-                name="update_bullet",
-                description="更新已有简历要点。",
-                parameters=AgentToolSchema(
-                    type="object",
-                    properties={"section": {"type": "string"}},
-                    required=["section"],
-                ),
-                execute=execute_tool,
-            )
-        ],
-    )
-    state = {"guardrail_rejected_count": 0}
-    token = bind_observability_state(state)
-    try:
-        response = await adapter(
-            Model(api="responses", provider="openai-agents", id="eval-model"),
-            context,
-            SimpleStreamOptions(api_key="test-key", temperature=0.0, max_tokens=128),
-        )
-        result = response["result"]()
-        if inspect.isawaitable(result):
-            await result
-    finally:
-        reset_observability_state(token)
+    agent = ResumeAgent(sdk_model=model)
+    result = await agent.optimize("优化项目 bullet", sample_resume())
     checks = {
-        "guardrail_rejected": state["guardrail_rejected_count"] == 1,
-        "business_tool_not_executed": not model.tool_executed,
+        "guardrail_rejected": model.calls == 2 and "invalid_arguments_json" in str(model.inputs[1]),
+        "business_tool_not_executed": all(not call["success"] for call in result["tool_calls"]),
     }
     return EvalResult(
         id="invalid_tool_json_guardrail",

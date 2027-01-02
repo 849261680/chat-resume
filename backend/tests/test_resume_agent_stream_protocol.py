@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from pi_agent_core.types import Model
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -20,7 +19,6 @@ from app.agents.resume.stream_events import (  # noqa: E402
     user_input_request_event,
 )
 from app.entrypoints.http.resume_agent import format_sse_event  # noqa: E402
-from app.runtime.openai_agents_adapter import OpenAIAgentsStreamAdapter  # noqa: E402
 from app.types.stream import public_resume_stream_event  # noqa: E402
 
 
@@ -50,13 +48,7 @@ def test_public_stream_contract_fixture_keeps_backend_payload_shape():
 
 def test_sdk_text_delta_becomes_public_sse_text_delta_payload():
     """用于验证 SDK 文本 delta 会穿透成前端可消费的 text_delta。"""
-    model = Model(api="responses", provider="openai-agents", id="gpt-test")
-    sdk_event = OpenAIAgentsStreamAdapter.text_delta_event_from_sdk_delta(
-        model,
-        "先改写项目亮点。",
-    )
-
-    backend_event = text_delta_event(content=sdk_event.delta)
+    backend_event = text_delta_event(content="先改写项目亮点。")
     public_event = public_resume_stream_event(backend_event)
     rendered = format_sse_event(public_event, event_id="session_1:2")
 

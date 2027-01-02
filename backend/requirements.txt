@@ -90,7 +90,6 @@ httpx==0.28.1
     #   chat-resume-backend
     #   mcp
     #   openai
-    #   pi-agent-core
 httpx-sse==0.4.3
     # via mcp
 idna==3.22
@@ -137,8 +136,6 @@ passlib==1.7.4
     # via chat-resume-backend
 pdfminer-six==20251230
     # via chat-resume-backend
-pi-agent-core==0.1.1
-    # via chat-resume-backend
 playwright==1.58.0
     # via chat-resume-backend
 psycopg2-binary==2.9.9
@@ -154,7 +151,6 @@ pydantic==2.13.1
     #   mcp
     #   openai
     #   openai-agents
-    #   pi-agent-core
     #   pydantic-settings
 pydantic-core==2.46.1
     # via pydantic

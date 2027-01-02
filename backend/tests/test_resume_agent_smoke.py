@@ -3,22 +3,9 @@
 import asyncio
 import sys
 import unittest
-from typing import Any
+from typing import Any, cast
 from pathlib import Path
-from pi_agent_core import (
-    AssistantMessage,
-    StreamDoneEvent,
-    StreamStartEvent,
-    StreamTextDeltaEvent,
-    StreamTextEndEvent,
-    StreamTextStartEvent,
-    StreamToolCallEndEvent,
-    StreamToolCallStartEvent,
-    TextContent,
-    ToolCall,
-    ToolResultMessage,
-)
-from pi_agent_core.types import AgentContext, Model, SimpleStreamOptions, StreamResult
+from evals.run_local import ScriptedModel, text_message, tool_message
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -43,199 +30,30 @@ class FakeModelResponse:
         self.tool_calls = tool_calls or []
 
 
-class FakePiAgentStream:
-    """用于给 pi-agent-core runtime 提供确定性的模型事件。"""
-
-    def __init__(self, messages: list[AssistantMessage]):
-        """用于处理init。"""
-        self.messages = list(messages)
-        self.contexts: list[AgentContext] = []
-        self.options: list[SimpleStreamOptions] = []
-        self.calls = 0
-
-    async def __call__(
-        self,
-        model: Model,
-        context: AgentContext,
-        options: SimpleStreamOptions,
-    ) -> StreamResult:
-        """返回 pi-agent-core 期望的 stream result。"""
-        del model
-        self.contexts.append(context)
-        self.options.append(options)
-        message = self.messages[self.calls]
-        self.calls += 1
-        events = self._events_for(message)
-
-        async def events_iter():
-            """按顺序返回预设模型事件。"""
-            for event in events:
-                yield event
-
-        async def result():
-            """返回当前预设 assistant message。"""
-            return message
-
-        return {"events": events_iter(), "result": result}
-
-    @staticmethod
-    def _events_for(message: AssistantMessage) -> list[Any]:
-        """把一个完整 assistant message 转成流式事件。"""
-        events: list[Any] = [StreamStartEvent(partial=message)]
-        for index, block in enumerate(message.content):
-            if isinstance(block, TextContent):
-                events.extend(
-                    [
-                        StreamTextStartEvent(content_index=index, partial=message),
-                        StreamTextDeltaEvent(
-                            content_index=index,
-                            delta=block.text,
-                            partial=message,
-                        ),
-                        StreamTextEndEvent(
-                            content_index=index,
-                            content=block.text,
-                            partial=message,
-                        ),
-                    ]
-                )
-            if isinstance(block, ToolCall):
-                events.extend(
-                    [
-                        StreamToolCallStartEvent(
-                            content_index=index,
-                            partial=message,
-                        ),
-                        StreamToolCallEndEvent(
-                            content_index=index,
-                            tool_call=block,
-                            partial=message,
-                        ),
-                    ]
-                )
-        events.append(StreamDoneEvent(reason=message.stop_reason, message=message))
-        return events
-
-
-class FakeEarlyToolStartStream(FakePiAgentStream):
-    """用于模拟 first_tool_delta 时先出现的 toolcall_start 事件。"""
-
-    def __init__(self, messages: list[AssistantMessage], early_tool_call: ToolCall):
-        """保存消息和提前展示用的轻量工具调用。"""
-        super().__init__(messages)
-        self.early_tool_call = early_tool_call
-
-    async def __call__(
-        self,
-        model: Model,
-        context: AgentContext,
-        options: SimpleStreamOptions,
-    ) -> StreamResult:
-        """第一轮在完整工具调用事件前插入一个轻量 toolcall_start。"""
-        del model
-        self.contexts.append(context)
-        self.options.append(options)
-        message = self.messages[self.calls]
-        call_index = self.calls
-        self.calls += 1
-        events = self._events_for(message)
-        if call_index == 0:
-            preview = AssistantMessage(
-                api=message.api,
-                provider=message.provider,
-                model=message.model,
-                content=[self.early_tool_call],
-            )
-            events.insert(
-                1,
-                StreamToolCallStartEvent(content_index=0, partial=preview),
-            )
-
-        async def events_iter():
-            """按顺序返回预设模型事件。"""
-            for event in events:
-                yield event
-
-        async def result():
-            """返回当前预设 assistant message。"""
-            return message
-
-        return {"events": events_iter(), "result": result}
-
-
-class HangingPiAgentStream:
-    """用于模拟永不自然结束的模型流，便于验证取消信号。"""
+class HangingModel(ScriptedModel):
+    """验证 SDK 消费者退出时底层生成也会被取消。"""
 
     def __init__(self):
-        """保存 stream options 供断言。"""
-        self.options: list[SimpleStreamOptions] = []
+        """用事件同步测试，避免时间猜测。"""
+        super().__init__([])
         self.started = asyncio.Event()
-        self.released = asyncio.Event()
+        self.cancelled = asyncio.Event()
 
-    async def __call__(
-        self,
-        model: Model,
-        context: AgentContext,
-        options: SimpleStreamOptions,
-    ) -> StreamResult:
-        """返回一个会一直等待的流式结果。"""
-        del model, context
-        self.options.append(options)
+    async def next_output(self, *args):
+        """等待真正的任务取消。"""
         self.started.set()
-
-        async def events_iter():
-            """保持流运行直到测试取消。"""
-            await self.released.wait()
-            for event in ():
-                yield event
-
-        async def result():
-            """返回空文本结果。"""
-            await self.released.wait()
-            return fake_pi_text("")
-
-        return {"events": events_iter(), "result": result}
+        try:
+            await asyncio.Event().wait()
+        finally:
+            self.cancelled.set()
 
 
-def fake_pi_text(text: str) -> AssistantMessage:
-    """构造 pi-agent-core 文本 assistant message。"""
-    return AssistantMessage(content=[TextContent(text=text)], stop_reason="stop")
-
-
-def fake_pi_tool_call(
-    *,
-    name: str,
-    args: dict,
-    call_id: str,
-) -> AssistantMessage:
-    """构造 pi-agent-core 工具调用 assistant message。"""
-    return AssistantMessage(
-        content=[ToolCall(id=call_id, name=name, arguments=args)],
-        stop_reason="toolUse",
-    )
-
-
-def fake_pi_message(response: FakeModelResponse) -> AssistantMessage:
-    """把测试响应转换为 pi-agent-core assistant message。"""
-    if response.tool_calls:
-        content: list[Any] = []
-        if response.content:
-            content.append(TextContent(text=response.content))
-        for index, call in enumerate(response.tool_calls):
-            raw_args = call.get("args")
-            args = raw_args if isinstance(raw_args, dict) else {}
-            content.append(
-                ToolCall(
-                    id=str(call.get("id") or f"call_{index}"),
-                    name=str(call.get("name") or ""),
-                    arguments=args,
-                )
-            )
-        return AssistantMessage(
-            content=content,
-            stop_reason="toolUse",
-        )
-    return fake_pi_text(response.content)
+def sdk_output(response: FakeModelResponse) -> list[Any]:
+    """将业务测试样例编码为 SDK 输出。"""
+    output = text_message(response.content) if response.content or not response.tool_calls else []
+    for index, call in enumerate(response.tool_calls):
+        output.extend(tool_message(call["name"], call.get("id") or f"call_{index}", call.get("args") or {}))
+    return output
 
 
 def fake_tool_call(
@@ -253,8 +71,8 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
         """用于构建Agent。"""
         agent = ResumeAgent()
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakePiAgentStream(
-                [fake_pi_message(response) for response in responses]
+            sdk_model=ScriptedModel(
+                [sdk_output(response) for response in responses]
             )
         )
         return agent
@@ -556,7 +374,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("新增 4 条独立 bullet", result["content"])
         self.assertIn("已通过工具新增 1 条工作经历要点。", result["content"])
         self.assertEqual(len(result["tool_calls"]), 1)
-        self.assertEqual(agent.runtime.stream_fn.calls, 3)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 3)
         self.assertEqual(len(resume["work_experience"][0]["highlights"]), 2)
         self.assertEqual(
             resume["work_experience"][0]["highlights"][-1]["text"],
@@ -601,7 +419,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("工作经历 bullet 优化总结", result["content"])
         self.assertIn("已通过工具优化 1 条工作经历要点。", result["content"])
         self.assertEqual(len(result["tool_calls"]), 1)
-        self.assertEqual(agent.runtime.stream_fn.calls, 3)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 3)
         self.assertIn("Multi-Agent 销售系统", resume["work_experience"][0]["highlights"][0]["text"])
 
     async def test_optimize_updates_resume_via_tool_call(self):
@@ -685,7 +503,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("新增 3 条 bullet", result["content"])
         self.assertIn("还没有通过简历工具完成修改", result["content"])
         self.assertEqual(result["tool_calls"], [])
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
 
     async def test_optimize_surfaces_unrealized_action_headline_without_tool(self):
         """用于验证工具结果后的无工具文本会直接展示并停止。"""
@@ -723,7 +541,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
             resume["projects"][0]["overview"],
             "AI 求职辅导平台，支持简历诊断与流式优化。",
         )
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
 
     async def test_optimize_runs_multiple_tools_from_one_model_turn(self):
         """用于验证 runtime 会按顺序执行同一轮的多个工具。"""
@@ -785,25 +603,10 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
             resume["projects"][0]["highlights"][-1]["text"],
             "优化工具结果回读链路，支撑亮点持续新增",
         )
-        self.assertEqual(agent.runtime.stream_fn.calls, 3)
-        second_turn_messages = agent.runtime.stream_fn.contexts[1].messages
-        self.assertTrue(
-            any(
-                isinstance(message, AssistantMessage)
-                and any(
-                    isinstance(block, ToolCall) and block.id == "call_first"
-                    for block in message.content
-                )
-                for message in second_turn_messages
-            )
-        )
-        self.assertTrue(
-            any(
-                isinstance(message, ToolResultMessage)
-                and message.tool_call_id == "call_first"
-                for message in second_turn_messages
-            )
-        )
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 3)
+        messages = cast(ScriptedModel, agent.runtime.sdk_model).inputs[1]
+        kinds = [item["type"] for item in messages if item.get("call_id") == "call_first"]
+        self.assertEqual(kinds, ["function_call", "function_call_output"])
 
     async def test_optimize_default_react_loop_has_no_six_turn_cap(self):
         """用于验证默认 ReAct 循环不会在 6 轮工具调用后停止。"""
@@ -833,7 +636,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["content"], "已完成连续多轮项目简介优化。")
         self.assertEqual(len(result["tool_calls"]), 7)
         self.assertEqual(resume["projects"][0]["overview"], "优化项目简介，支撑连续阶段表达")
-        self.assertEqual(agent.runtime.stream_fn.calls, 8)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 8)
 
     async def test_optimize_retries_recoverable_tool_error(self):
         """用于验证optimizeretriesrecoverabletool错误。"""
@@ -929,7 +732,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
             resume["work_experience"][0]["highlights"][0]["text"],
             "优化后台服务维护流程，支撑内部系统开发交付",
         )
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
 
     async def test_optimize_stream_retries_no_tool_mutation_claim(self):
         """用于验证流式无工具完成声明会被拦截并重试真实工具调用。"""
@@ -978,7 +781,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已通过工具新增 1 条 RAG 要点。", visible_text)
         self.assertTrue(any(event.get("tool_pending") for event in events))
         self.assertTrue(any(event.get("tool_confirmed") for event in events))
-        self.assertEqual(agent.runtime.stream_fn.calls, 3)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 3)
         self.assertEqual(len(resume["work_experience"][0]["highlights"]), 2)
         self.assertEqual(
             resume["work_experience"][0]["highlights"][-1]["text"],
@@ -1057,7 +860,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("已完成 Chat Resume 项目优化", visible_text)
         self.assertIn("还没有通过简历工具完成修改", visible_text)
         self.assertFalse(any(event.get("tool_pending") for event in events))
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
 
     async def test_optimize_stream_surfaces_unrealized_action_headline_without_tool(self):
         """用于验证流式工具结果后的无工具文本会直接展示。"""
@@ -1105,7 +908,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
             resume["projects"][0]["overview"],
             "AI 求职辅导平台，支持简历诊断与流式优化。",
         )
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
 
     async def test_optimize_stream_runs_multiple_tools_from_one_model_turn(
         self,
@@ -1163,7 +966,7 @@ class ResumeAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
             resume["projects"][0]["highlights"][-1]["text"],
             "同一轮继续新增亮点",
         )
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
 
     async def test_optimize_stream_reject_keeps_resume_unchanged(self):
         """用于验证optimizestreamrejectkeeps简历unchanged。"""
@@ -1269,18 +1072,18 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         }
 
     async def test_resume_agent_uses_resume_agent_runtime_by_default(self):
-        """用于验证简历AgentusespiAgentruntimebydefault。"""
+        """默认使用 SDK 运行简历智能体。"""
         agent = ResumeAgent()
 
         self.assertIsInstance(agent.runtime, ResumeAgentRuntime)
 
     async def test_resume_agent_runtime_stream_preserves_confirmation_flow(self):
-        """用于验证piAgentruntimestreampreservesconfirmationflow。"""
+        """验证原生审批保持工具事件顺序。"""
         agent = ResumeAgent()
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakePiAgentStream(
+            sdk_model=ScriptedModel(
                 [
-                    fake_pi_tool_call(
+                    tool_message(
                         name="update_bullet",
                         args={
                             "section": "work_experience",
@@ -1289,9 +1092,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                             "text": "优化后台服务维护流程，支撑内部系统开发交付",
                             "reason": "补充交付结果",
                         },
-                        call_id="call_pi_1",
+                        call_id="call_sdk_1",
                     ),
-                    fake_pi_text("已完成优化。"),
+                    text_message("已完成优化。"),
                 ]
             )
         )
@@ -1315,15 +1118,15 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
             resume["work_experience"][0]["highlights"][0]["text"],
             "优化后台服务维护流程，支撑内部系统开发交付",
         )
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
 
     async def test_resume_agent_runtime_stream_hides_tool_preamble_text(self):
         """用于验证工具调用前的 assistant 文本不会展示。"""
         agent = ResumeAgent()
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakePiAgentStream(
+            sdk_model=ScriptedModel(
                 [
-                    fake_pi_message(
+                    sdk_output(
                         FakeModelResponse(
                             content="我先说明这次会优化工作经历。",
                             tool_calls=[
@@ -1336,12 +1139,12 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                                         "text": "优化后台服务维护流程，支撑内部系统开发交付",
                                         "reason": "补充交付结果",
                                     },
-                                    call_id="call_pi_preamble",
+                                    call_id="call_sdk_preamble",
                                 )
                             ],
                         )
                     ),
-                    fake_pi_text("已完成优化。"),
+                    text_message("已完成优化。"),
                 ]
             )
         )
@@ -1377,20 +1180,14 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 "text": "优化后台服务维护流程，支撑内部系统开发交付",
                 "reason": "补充交付结果",
             },
-            call_id="call_pi_early",
-        )
-        early_tool_call = ToolCall(
-            id="call_pi_early",
-            name="update_bullet",
-            arguments={},
+            call_id="call_sdk_early",
         )
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakeEarlyToolStartStream(
+            sdk_model=ScriptedModel(
                 [
-                    fake_pi_message(FakeModelResponse(content="", tool_calls=[tool_call])),
-                    fake_pi_text("已完成优化。"),
+                    sdk_output(FakeModelResponse(content="", tool_calls=[tool_call])),
+                    text_message("已完成优化。"),
                 ],
-                early_tool_call,
             )
         )
         resume = self._sample_resume()
@@ -1418,7 +1215,7 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(tool_call_events), 1)
         self.assertLess(tool_call_index, pending_index)
-        self.assertEqual(tool_call_events[0]["call_id"], "call_pi_early")
+        self.assertEqual(tool_call_events[0]["call_id"], "call_sdk_early")
         self.assertEqual(tool_call_events[0]["tool_display_name"], "update_bullet")
         self.assertTrue(any(event.get("tool_confirmed") for event in events))
 
@@ -1426,9 +1223,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         """用于验证模型工具参数损坏时走失败事件而不是确认卡片。"""
         agent = ResumeAgent()
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakePiAgentStream(
+            sdk_model=ScriptedModel(
                 [
-                    fake_pi_tool_call(
+                    tool_message(
                         name="update_bullet",
                         args={
                             "__tool_arguments_parse_error": {
@@ -1436,9 +1233,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                                 "message": "Expecting property name",
                             }
                         },
-                        call_id="call_pi_bad_args",
+                        call_id="call_sdk_bad_args",
                     ),
-                    fake_pi_text("工具参数格式有误，我会重新生成。"),
+                    text_message("工具参数格式有误，我会重新生成。"),
                 ]
             )
         )
@@ -1458,7 +1255,7 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(any(event.get("tool_call_failed") for event in events))
         self.assertFalse(any(event.get("tool_pending") for event in events))
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
         self.assertIn(
             "工具参数格式有误",
             "".join(event.get("content", "") for event in events),
@@ -1468,9 +1265,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         """用于验证工具预览失败时不展示待确认空 diff 卡片。"""
         agent = ResumeAgent()
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakePiAgentStream(
+            sdk_model=ScriptedModel(
                 [
-                    fake_pi_tool_call(
+                    tool_message(
                         name="update_item_fields",
                         args={
                             "section": "projects",
@@ -1478,9 +1275,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                             "fields": {"technologies": ["Python"]},
                             "reason": "用户要求补充 Python 到项目技术栈",
                         },
-                        call_id="call_pi_invalid_preview",
+                        call_id="call_sdk_invalid_preview",
                     ),
-                    fake_pi_text("项目技术栈字段当前不支持直接写入，我会改为更新项目简介。"),
+                    text_message("项目技术栈字段当前不支持直接写入，我会改为更新项目简介。"),
                 ]
             )
         )
@@ -1510,7 +1307,7 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event.get("tool_call_failed") for event in events))
         self.assertFalse(any(event.get("tool_pending") for event in events))
         self.assertEqual(resume["projects"][0]["technologies"], ["LangChain"])
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
         self.assertIn(
             "当前不支持直接写入",
             "".join(event.get("content", "") for event in events),
@@ -1520,9 +1317,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         """用于验证空修改只回灌模型，不展示失败或待确认卡片。"""
         agent = ResumeAgent()
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakePiAgentStream(
+            sdk_model=ScriptedModel(
                 [
-                    fake_pi_tool_call(
+                    tool_message(
                         name="update_bullet",
                         args={
                             "section": "work_experience",
@@ -1531,9 +1328,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                             "text": "维护多个后台服务",
                             "reason": "只解释优化理由",
                         },
-                        call_id="call_pi_noop",
+                        call_id="call_sdk_noop",
                     ),
-                    fake_pi_text("这条内容已经合适，无需修改。"),
+                    text_message("这条内容已经合适，无需修改。"),
                 ]
             )
         )
@@ -1557,7 +1354,7 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
             resume["work_experience"][0]["highlights"][0]["text"],
             "维护多个后台服务",
         )
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
         self.assertIn(
             "无需修改",
             "".join(event.get("content", "") for event in events),
@@ -1565,9 +1362,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_resume_agent_runtime_sets_provider_cancel_event_when_stream_is_cancelled(self):
         """用于验证消费端取消时通知底层模型流停止。"""
-        stream = HangingPiAgentStream()
+        stream = HangingModel()
         agent = ResumeAgent()
-        agent.runtime = ResumeAgentRuntime(stream_fn=stream)
+        agent.runtime = ResumeAgentRuntime(sdk_model=stream)
 
         async def consume_stream():
             """消费 Agent 流直到测试主动取消。"""
@@ -1582,22 +1379,19 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         task = asyncio.create_task(consume_stream())
         await asyncio.wait_for(stream.started.wait(), timeout=1)
-        self.assertEqual(len(stream.options), 1)
-        self.assertIsNotNone(stream.options[0].cancel_event)
-
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
 
-        self.assertTrue(stream.options[0].cancel_event.is_set())
+        await asyncio.wait_for(stream.cancelled.wait(), timeout=1)
 
     async def test_resume_agent_runtime_stream_emits_agent_trace_logs(self):
-        """用于验证piAgentruntimestreamemitsAgenttracelogs。"""
+        """验证 SDK 流式执行记录业务 trace。"""
         agent = ResumeAgent()
         agent.runtime = ResumeAgentRuntime(
-            stream_fn=FakePiAgentStream(
+            sdk_model=ScriptedModel(
                 [
-                    fake_pi_tool_call(
+                    tool_message(
                         name="update_bullet",
                         args={
                             "section": "work_experience",
@@ -1606,9 +1400,9 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                             "text": "优化后台服务维护流程，支撑内部系统开发交付",
                             "reason": "补充交付结果",
                         },
-                        call_id="call_pi_trace",
+                        call_id="call_sdk_trace",
                     ),
-                    fake_pi_text("已完成优化。"),
+                    text_message("已完成优化。"),
                 ]
             )
         )
@@ -1641,7 +1435,7 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         trace_messages = [record.getMessage() for record in trace_records]
 
         self.assertTrue(any(event.get("tool_confirmed") for event in events))
-        self.assertEqual(agent.runtime.stream_fn.calls, 2)
+        self.assertEqual(cast(ScriptedModel, agent.runtime.sdk_model).calls, 2)
         self.assertIn("agent.trace.run.started", trace_messages)
         self.assertIn("agent.trace.prompt.rendered", trace_messages)
         self.assertIn("agent.trace.llm.request", trace_messages)
@@ -1658,7 +1452,7 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_resume_agent_runtime_can_opt_into_chunk_trace_logs(self):
         """用于验证流式 chunk 日志需要显式开启。"""
         agent = ResumeAgent()
-        agent.runtime = ResumeAgentRuntime(stream_fn=FakePiAgentStream([fake_pi_text("你好")]))
+        agent.runtime = ResumeAgentRuntime(sdk_model=ScriptedModel([text_message("你好")]))
         resume = self._sample_resume()
 
         original_trace_log_enabled = settings.AGENT_TRACE_LOG_ENABLED
@@ -1690,7 +1484,7 @@ class ResumeAgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_resume_agent_runtime_stream_logs_single_run_summary(self):
         """用于验证每次流式 run 只记录一条结构化摘要。"""
         agent = ResumeAgent()
-        agent.runtime = ResumeAgentRuntime(stream_fn=FakePiAgentStream([fake_pi_text("你好")]))
+        agent.runtime = ResumeAgentRuntime(sdk_model=ScriptedModel([text_message("你好")]))
         resume = self._sample_resume()
 
         with self.assertLogs("app.agents.resume.runtime", level="INFO") as logs:

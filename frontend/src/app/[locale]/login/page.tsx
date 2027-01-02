@@ -73,7 +73,8 @@ export default function LoginPage() {
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : t('login.fallbackError')
-      toast.error(message === 'verify_via_password_reset' ? t('verifyLegacy') : message, { id: 'login', duration: 8000 })
+      const guidance = available ? t('verifyLegacy') : t('resetPassword.unavailable')
+      toast.error(message === 'verify_via_password_reset' ? guidance : message, { id: 'login', duration: 8000 })
     }
   }
 

@@ -55,12 +55,6 @@ def serialize_turn(turn: InterviewTurn) -> dict[str, Any]:
     }
 
 
-def latest_turn(session: InterviewSession) -> Optional[InterviewTurn]:
-    """用于获取当前 session 最新的一轮提问。"""
-    turns = list(session.turns or [])
-    return turns[-1] if turns else None
-
-
 def serialize_session(session: InterviewSession) -> dict[str, Any]:
     """用于把完整面试 session 转成前端可消费结构。"""
     turns = list(session.turns or [])

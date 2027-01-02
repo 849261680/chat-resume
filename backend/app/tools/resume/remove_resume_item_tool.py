@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .document import ITEM_FIELD_WHITELIST, remove_resume_item_from_document
+from .document import remove_resume_item_from_document
 
 
 def remove_resume_item(

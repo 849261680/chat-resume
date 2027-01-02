@@ -10,7 +10,6 @@ import LocaleSwitcher from '@/components/i18n/LocaleSwitcher'
 import {
   DocumentTextIcon,
   ChatBubbleLeftRightIcon,
-  MicrophoneIcon,
   ArrowRightIcon,
   CheckIcon,
 } from '@heroicons/react/24/outline'

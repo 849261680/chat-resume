@@ -26,7 +26,6 @@ from pi_agent_core import (
     AssistantMessage,
     Model,
     SimpleStreamOptions,
-    StreamDoneEvent,
     StreamResult,
     StreamTextDeltaEvent,
     TextContent,

@@ -130,38 +130,6 @@ class ResumeToolExecutionStage:
             return parsed
         return output
 
-    async def execute_tool(
-        self,
-        *,
-        agent: AgentDefinition,
-        run_id: str,
-        call_id: str,
-        tool_name: str,
-        tool_input: dict[str, Any],
-        context: dict[str, Any],
-        confirmation_queue: asyncio.Queue | None,
-        event_queue: asyncio.Queue[Any] | None,
-        event_callback: RuntimeEventCallback | None,
-        executed_tools: list[dict[str, Any]],
-        stream_state: dict[str, Any],
-    ) -> str:
-        """用于执行一次完整工具调用生命周期。"""
-        return await ResumeToolLifecycleRunner(self, self.confirmation_policy).run(
-            ResumeToolLifecycleRequest(
-                agent=agent,
-                run_id=run_id,
-                call_id=call_id,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                context=context,
-                confirmation_queue=confirmation_queue,
-                event_queue=event_queue,
-                event_callback=event_callback,
-                executed_tools=executed_tools,
-                stream_state=stream_state,
-            )
-        )
-
     async def run_sdk_approved_tool_call(
         self,
         request: ResumeToolLifecycleRequest,

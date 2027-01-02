@@ -25,7 +25,6 @@ import {
   isLayoutConfigDirty,
   saveLayoutConfig,
   saveLayoutConfigToServer,
-  serializeLayoutConfig,
 } from '@/lib/resumeLayoutConfig'
 import type { ModuleConfig } from '@/types/resumeLayout'
 

@@ -18,7 +18,6 @@ import { useLocale, useTranslations } from 'next-intl'
 import {
   ArrowRightIcon,
   ArrowUpTrayIcon,
-  ChatBubbleLeftRightIcon,
   ChevronDownIcon,
   DocumentTextIcon,
   ClockIcon,

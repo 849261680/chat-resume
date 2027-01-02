@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any
 
 from app.services.llm.chat_service import ChatService
 
@@ -169,64 +168,3 @@ def _parse_judgment(raw_text: str) -> LLMJudgment:
         passed=overall >= 60.0,
         summary=summary,
     )
-
-
-# ── 综合评判（规则 + LLM）──────────────────────────────────
-
-
-async def full_judge(
-    user_message: str,
-    agent_response: str,
-    tool_calls: list[dict[str, Any]] | None = None,
-    *,
-    model: str | None = None,
-    timeout_seconds: float = 30.0,
-) -> dict[str, Any]:
-    """综合评判：规则引擎 + LLM 双通道。"""
-    from app.services.agent.quality_judge import judge_agent_output, judge_bullet_quality
-
-    # 规则通道
-    rule_judgment = judge_agent_output(
-        user_message=user_message,
-        tool_calls=tool_calls,
-        final_text=agent_response,
-        pass_threshold=70.0,
-    )
-
-    # LLM 通道
-    try:
-        llm_judgment = await judge_with_llm(
-            user_message=user_message,
-            agent_response=agent_response,
-            model=model,
-            timeout_seconds=timeout_seconds,
-        )
-    except Exception as exc:
-        logger.warning(f"LLM judge failed, falling back to rules: {exc}")
-        llm_judgment = None
-
-    # 合并
-    result: dict[str, Any] = {
-        "rule_score": rule_judgment.overall_score,
-        "rule_dimensions": [
-            {"name": d.name, "score": d.score, "passed": d.passed}
-            for d in rule_judgment.dimensions
-        ],
-    }
-
-    if llm_judgment:
-        result["llm_score"] = llm_judgment.overall_score
-        result["llm_dimensions"] = [
-            {"name": d.name, "score": d.score, "reasoning": d.reasoning}
-            for d in llm_judgment.dimensions
-        ]
-        result["llm_summary"] = llm_judgment.summary
-        # 综合分 = 规则 30% + LLM 70%
-        result["combined_score"] = round(
-            rule_judgment.overall_score * 0.3 + llm_judgment.overall_score * 0.7, 1
-        )
-    else:
-        result["combined_score"] = rule_judgment.overall_score
-
-    result["passed"] = result["combined_score"] >= 70.0
-    return result

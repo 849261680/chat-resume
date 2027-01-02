@@ -675,21 +675,3 @@ class JobPostResponse(BaseModel):
     updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class OptimizationRequest(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    jd_content: str
-
-
-class OptimizationResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    resume_id: int
-    jd_content: str
-    suggestions: dict[str, Any]
-    created_at: datetime

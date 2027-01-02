@@ -142,14 +142,6 @@ export function buildResumeEditorSections(
 }
 
 /**
- * 默认模块配置列表。
- */
-export const DEFAULT_MODULE_CONFIG: ModuleConfig[] = buildModuleConfig(
-  DEFAULT_MODULE_ORDER,
-  new Set(DEFAULT_MODULE_ORDER),
-)
-
-/**
  * 简历布局配置接口
  */
 export interface ResumeLayoutConfig {

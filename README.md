@@ -283,7 +283,7 @@ uv run python ../eval/run_excellent_eval.py --cases excellent-002 --output ../ev
 
 - Google 登录：`GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET`、`GOOGLE_OAUTH_REDIRECT_URI`
 - PayPal 订阅：`PAYPAL_CLIENT_ID`、`PAYPAL_CLIENT_SECRET`、`PAYPAL_PLAN_ID`、`PAYPAL_WEBHOOK_ID`
-- 豆包端到端语音面试：`VOLCENGINE_DIALOGUE_*`、`VOLCENGINE_ACCESS_TOKEN`、`VOLCENGINE_TTS_*`
+- 豆包端到端语音面试：`VOLCENGINE_DIALOGUE_*`
 
 ## 数据库
 

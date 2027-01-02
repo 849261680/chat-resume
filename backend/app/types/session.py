@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -42,10 +42,6 @@ class SessionSnapshot:
     pending_action: PendingAction | None = None
     latest_summary: LatestSummary | None = None
     resumable_step: ResumableStep | None = None
-
-    def as_dict(self) -> dict[str, Any]:
-        """用于把快照对象转换成便于传输的字典。"""
-        return asdict(self)
 
 
 __all__ = [

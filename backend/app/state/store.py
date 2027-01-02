@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import func
@@ -255,22 +255,6 @@ class AgentSessionStore:
         if limit is not None:
             query = query.limit(limit)
         return list(query.all())
-
-    def append_events(
-        self,
-        session_id: str,
-        events: Iterable[tuple[str, str, dict[str, Any]]],
-    ) -> list[AgentEvent]:
-        """用于批量追加多条事件，复用统一落库逻辑。"""
-        return [
-            self.append_event(
-                session_id=session_id,
-                event_type=event_type,
-                source=source,
-                payload=payload,
-            )
-            for event_type, source, payload in events
-        ]
 
     def _next_sequence(self, session_id: str) -> int:
         """用于为新事件分配递增序号。"""

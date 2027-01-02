@@ -69,11 +69,12 @@ function authMessage(key: 'login' | 'register' | 'getCurrentUser' | 'refresh' | 
 }
 
 // 用于判断认证失败是否属于用户可恢复状态，不作为异常噪声输出。
-function isExpectedAuthError(error: unknown) {
+export function isExpectedAuthError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error)
   return message === 'Not authenticated'
     || message === 'Invalid refresh token'
     || message === 'Incorrect email or password'
+    || message === 'verify_via_password_reset'
     || message === authMessage('getCurrentUser')
     || message === authMessage('refresh')
 }

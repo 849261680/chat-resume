@@ -105,6 +105,46 @@ class ResumeAgentSseStreamServiceTests(unittest.IsolatedAsyncioTestCase):
         """用于清理流式服务测试数据。"""
         self.db.close()
 
+    async def test_sdk_skill_alias_approval_and_replay(self):
+        """Approve a skills edit once and replay its stored events without a new model call."""
+        from app.agents.resume.agent import ResumeAgent
+        from app.services.agent.resume_agent_run import ResumeAgentRunOrchestrator
+        from evals.run_local import ScriptedModel, text_message, tool_message
+
+        self.resume.content = {"skills": [{"id": "skill_1", "category": "AI", "items": ["Agent"]}]}
+        self.db.commit()
+        skills = ["OpenAI Agents SDK", "RAG"]
+        model = ScriptedModel([
+            tool_message("update_skills", "skill-edit", {
+                "category_id": "skill_1", "skills": skills, "mode": "replace",
+                "reason": "用户要求替换 AI 技能",
+            }),
+            text_message("已更新技能。"),
+        ])
+        manager = MagicMock()
+        manager.create.return_value = asyncio.Queue()
+        service = ResumeAgentRunOrchestrator(
+            self.db, agent_factory=lambda: ResumeAgent(sdk_model=model), confirmation_sessions=manager,
+        )
+        request = ResumeAgentStreamInput(
+            message="把 AI 技能替换成 OpenAI Agents SDK 和 RAG", resume_id=self.resume.id,
+            user_id=self.user.id, request_id=None,
+        )
+        events = []
+        async for event in service.stream_events(request):
+            events.append(event)
+            if event.get("tool_pending"):
+                manager.create.return_value.put_nowait(True)
+
+        self.db.expire_all()
+        self.assertEqual(self.resume.content["skills"][0]["items"], skills)
+        replay = service.replay_stream_events(
+            session_id=events[0]["session_id"], user_id=self.user.id, after_sequence=0,
+        )
+        self.assertEqual(sum(bool(e.get("tool_pending")) for e in replay), 1)
+        self.assertEqual([e["event_id"] for e in replay], [e["event_id"] for e in events])
+        self.assertEqual(model.calls, 2)
+
     async def test_text_flushes_during_provider_pause(self):
         """A pending fragment must become visible without another upstream event."""
         from contextlib import aclosing

@@ -160,7 +160,7 @@ def _patch_loguru_record(record: Any) -> None:
 def _logger_label(logger_name: str) -> str:
     """用于处理日志器标签。"""
     if logger_name == "app.agents.resume.runtime":
-        return "piagent"
+        return "resume_agent"
     if logger_name.startswith("app."):
         parts = logger_name.split(".")
         return ".".join(parts[-2:])
@@ -270,13 +270,6 @@ def _agent_trace_message_label(message: str, extra: dict[str, Any]) -> str | Non
         return _tool_trace_message_label(trace_name, client, run_id, elapsed, extra)
     if trace_name.startswith("reasoning."):
         return _reasoning_trace_message_label(trace_name, client, run_id, extra)
-    if trace_name == "run.max_iterations_reached":
-        return _compact_label(
-            "trace.run max_iterations",
-            f"client={client}",
-            f"run={run_id}",
-            f"reason={extra.get('reason', '-')}",
-        )
     return None
 
 

@@ -469,7 +469,6 @@ dependencies = [
     { name = "openai-agents" },
     { name = "passlib", extra = ["bcrypt"] },
     { name = "pdfminer-six" },
-    { name = "pi-agent-core" },
     { name = "playwright" },
     { name = "psycopg2-binary" },
     { name = "pycryptodome" },
@@ -523,7 +522,6 @@ requires-dist = [
     { name = "passlib", extras = ["bcrypt"], specifier = "==1.7.4" },
     { name = "pdfminer-six", specifier = "==20251230" },
     { name = "pdfplumber", marker = "extra == 'dev'", specifier = ">=0.11.8" },
-    { name = "pi-agent-core", specifier = ">=0.1.1" },
     { name = "playwright", specifier = ">=1.57.0" },
     { name = "psycopg2-binary", specifier = "==2.9.9" },
     { name = "pycryptodome", specifier = ">=3.23.0" },
@@ -1979,19 +1977,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/38/37/9ca3519e92a8434eb93be570b131476cc0a4e840bb39c62ddb7813a39d53/pdfplumber-0.11.9.tar.gz", hash = "sha256:481224b678b2bbdbf376e2c39bf914144eef7c3d301b4a28eebf0f7f6109d6dc", size = 102768, upload-time = "2026-01-05T08:10:29.072Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8b/c8/cdbc975f5b634e249cfa6597e37c50f3078412474f21c015e508bfbfe3c3/pdfplumber-0.11.9-py3-none-any.whl", hash = "sha256:33ec5580959ba524e9100138746e090879504c42955df1b8a997604dd326c443", size = 60045, upload-time = "2026-01-05T08:10:27.512Z" },
-]
-
-[[package]]
-name = "pi-agent-core"
-version = "0.1.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "httpx" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c2/04/0fa88a8be7f7f8fea650fcd374203c7cd5f91f0411d3d8bf94c82ae1c68d/pi_agent_core-0.1.1.tar.gz", hash = "sha256:ed45a5aa51d26a9471888cb4de22758587b0dd311496f490dabff456d3c8ee5b", size = 17873, upload-time = "2026-02-15T14:06:28.93Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/93/e6/69f59a57398ff3091b75b6d8f844eab4f62ed71bed77f8545d041b1013cb/pi_agent_core-0.1.1-py3-none-any.whl", hash = "sha256:f915ed1d79775ae340bac41eea2ec65089e197333e08f16c4bec5245a99c073b", size = 21721, upload-time = "2026-02-15T14:06:30.724Z" },
 ]
 
 [[package]]

@@ -17,7 +17,7 @@ from app.infra.database import Base
 from app.models import Resume, User
 from app.models.ai_usage import AIUsage
 from app.runtime import resume_trace
-from app.runtime.openai_agents_adapter import OpenAIAgentsStreamAdapter
+from app.runtime.openai_agents_adapter import ModelProvider
 from app.services.agent.resume_agent_run import ResumeAgentRunOrchestrator, ResumeAgentStreamInput
 from app.services.agent.resume_agent_session_service import ResumeAgentSessionService, ResumeAgentSessionNotFound
 from app.services.llm.usage import model_client, usage_scope
@@ -29,7 +29,7 @@ PRIVATE = "private-resume-header-token"
 def test_non_eval_sdk_export_disabled():
     """A direct OpenAI provider must not export the native payload by default."""
     config = RunConfig(tracing_disabled=False, trace_include_sensitive_data=True)
-    OpenAIAgentsStreamAdapter.apply_eval_trace_config(config)
+    ModelProvider.apply_eval_trace_config(config)
     assert config.tracing_disabled and not config.trace_include_sensitive_data
 
 

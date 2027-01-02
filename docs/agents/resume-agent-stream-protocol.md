@@ -6,8 +6,8 @@
 
 | Layer | Owner | Contract surface |
 | --- | --- | --- |
-| SDK stream | `backend/app/runtime/openai_agents_adapter.py` | `response.output_text.delta` 被转成 `StreamTextDeltaEvent(delta=...)`。 |
-| ReAct loop | `backend/app/agents/resume/agent_loop.py` / `tool_execution.py` | 文本 delta、工具调用、工具确认和工具结果被转成 `ResumeStreamEvent`。 |
+| SDK stream | `backend/app/agents/resume/runtime.py` | `Runner.run_streamed()` 直接将 `response.output_text.delta` 转为业务文本事件，审批后用同一个 `RunState` 继续。 |
+| SDK tools | `backend/app/agents/resume/turn_context.py` / `tool_execution.py` | `FunctionTool` 的回调生成差异预览和工具事件，批准后核对调用 ID 与参数再写入。 |
 | SSE payload | `backend/app/entrypoints/http/resume_agent.py` | 每个公开事件通过 `format_sse_event()` 输出 `id: <session_id>:<sequence>` 和 JSON `data:`。 |
 | Frontend protocol | `frontend/src/hooks/streamingEventProtocol.ts` | SSE JSON 被转成 `StreamEvent`，再由 `useStreamingChat.ts` 更新 UI 状态。 |
 

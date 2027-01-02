@@ -6,6 +6,8 @@ import asyncio
 import logging
 from typing import Any, AsyncGenerator, Dict, List, Optional, cast
 
+from agents.models.interface import Model
+
 from app.prompts import load_prompt
 from app.runtime.contracts import AgentDefinition
 from app.tools.resume.registry import (
@@ -46,10 +48,10 @@ def _summarize_log_value(value: Any) -> Any:
 class ResumeAgent:
     """用于组合提示词、运行时和工具执行器，形成完整简历 Agent。"""
 
-    def __init__(self):
+    def __init__(self, *, sdk_model: Model | None = None):
         """用于初始化简历 Agent 运行所需的固定依赖。"""
         self.prompt_spec = load_prompt("resume_agent")
-        self.runtime: Any = ResumeAgentRuntime()
+        self.runtime = ResumeAgentRuntime(sdk_model=sdk_model)
         self.definition = AgentDefinition(
             prompt_spec=self.prompt_spec,
             tools_schema=RESUME_TOOLS_SCHEMA,

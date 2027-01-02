@@ -38,14 +38,14 @@ def compact_tool_arguments(value: Any) -> Any:
     return value
 
 
-def tool_input_guardrail(required: list[str]) -> ToolInputGuardrail[Any]:
+def tool_input_guardrail(required: list[str], on_reject) -> ToolInputGuardrail[Any]:
     """用于创建校验工具参数 JSON 和业务必填字段的 SDK guardrail。"""
     required_fields = tuple(required)
 
-    def guardrail(data: Any) -> ToolGuardrailFunctionOutput:
+    def validate(data: Any) -> ToolGuardrailFunctionOutput:
         """用于在 SDK 调用业务工具前校验原始参数。"""
         parsed = _parse_tool_arguments(str(data.context.tool_arguments or ""))
-        if _ARGUMENT_PARSE_ERROR_KEY in parsed:
+        if isinstance(parsed, dict) and _ARGUMENT_PARSE_ERROR_KEY in parsed:
             record_guardrail_rejections(1)
             return ToolGuardrailFunctionOutput.reject_content(
                 _tool_error_json("invalid_arguments_json", "工具参数不是合法 JSON。", True),
@@ -58,7 +58,7 @@ def tool_input_guardrail(required: list[str]) -> ToolInputGuardrail[Any]:
                 _tool_error_json("invalid_arguments_type", "工具参数必须是对象。", True),
                 output_info={"error_code": "invalid_arguments_type"},
             )
-        missing = [field for field in required_fields if not compacted.get(field)]
+        missing = [field for field in required_fields if field not in compacted or compacted[field] in (None, "")]
         if missing:
             record_guardrail_rejections(1)
             return ToolGuardrailFunctionOutput.reject_content(
@@ -70,6 +70,13 @@ def tool_input_guardrail(required: list[str]) -> ToolInputGuardrail[Any]:
                 output_info={"error_code": "missing_required_argument", "missing": missing},
             )
         return ToolGuardrailFunctionOutput.allow(output_info={"required": list(required_fields)})
+
+    async def guardrail(data: Any) -> ToolGuardrailFunctionOutput:
+        """把 SDK 拦截的调用同步给前端，确保业务执行器不会被调用。"""
+        result = validate(data)
+        if result.behavior["type"] == "reject_content":
+            await on_reject(data.context.tool_call_id, result.output_info["error_code"])
+        return result
 
     return ToolInputGuardrail(guardrail_function=guardrail, name="resume_tool_input_contract")
 
@@ -167,13 +174,13 @@ def _allows_null(schema: dict[str, Any]) -> bool:
     )
 
 
-def _parse_tool_arguments(arguments: str) -> dict[str, Any]:
+def _parse_tool_arguments(arguments: str) -> Any:
     """用于解析原始工具参数 JSON。"""
     try:
         parsed = json.loads(arguments or "{}")
     except json.JSONDecodeError:
         return {_ARGUMENT_PARSE_ERROR_KEY: arguments}
-    return parsed if isinstance(parsed, dict) else {"value": parsed}
+    return parsed
 
 
 def _tool_error_json(code: str, message: str, recoverable: bool) -> str:

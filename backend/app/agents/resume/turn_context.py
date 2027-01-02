@@ -1,4 +1,4 @@
-"""用于构建 Resume Agent 每轮 ReAct 输入和可用工具。"""
+"""用于构建 Resume Agent SDK 输入和可用工具。"""
 
 from __future__ import annotations
 
@@ -8,24 +8,26 @@ import re
 from copy import deepcopy
 from typing import Any
 
-from pi_agent_core import (
-    AgentContext,
-    AgentLoopConfig,
-    AgentTool,
-    AgentToolResult,
-    AgentToolSchema,
-    TextContent,
-    UserMessage,
+from agents import Agent, FunctionTool
+from agents.items import TResponseInputItem, ToolApprovalItem
+from agents.models.interface import Model
+from app.agents.resume.stream_events import tool_call_failed_event
+from app.agents.resume.event_publisher import publish_resume_runtime_event
+from app.runtime.resume_trace import operation, tool_fields
+from app.runtime.openai_agents_tools import (
+    compact_tool_arguments, strict_tool_params_schema, tool_input_guardrail, tool_output_guardrail,
 )
-from pi_agent_core.types import Message
-
+from app.runtime.openai_agents_adapter import (
+    model_settings, normalized_openai_agents_provider, model_provider_name,
+    openai_agents_chat_model_name, tool_use_behavior,
+)
 from app.agents.resume.language import conversation_language, language_prompt
 from app.agents.resume.tool_execution import ResumeToolExecutionStage
 from app.runtime.contracts import AgentDefinition, RuntimeEventCallback
 from app.agents.resume.message_conversion import (
     resume_chat_history_to_messages,
 )
-from app.runtime.openai_agents_adapter import build_openai_agents_loop_config
+
 
 
 def needs_english_retry(tool: str, params: dict[str, Any]) -> bool:
@@ -37,13 +39,15 @@ def needs_english_retry(tool: str, params: dict[str, Any]) -> bool:
 
 
 class ResumeTurnContextBuilder:
-    """用于按 Pi Harness 的 turn-state 边界准备模型上下文和工具。"""
+    """为单次运行绑定原生函数工具与简历审批上下文。"""
 
     def __init__(self, *, tool_stage: ResumeToolExecutionStage):
         """用于保存工具执行阶段协作者。"""
         self.tool_stage = tool_stage
+        self.lock = asyncio.Lock()
+        self.shared: dict[str, Any] = {}
 
-    def build_loop_inputs(
+    def build_agent(
         self,
         *,
         agent: AgentDefinition,
@@ -56,8 +60,9 @@ class ResumeTurnContextBuilder:
         event_callback: RuntimeEventCallback | None,
         executed_tools: list[dict[str, Any]],
         stream_state: dict[str, Any],
-    ) -> tuple[AgentContext, list[Message], AgentLoopConfig]:
-        """用于生成一次 ReAct loop 的上下文、prompt 和配置。"""
+        sdk_model: Model | None = None,
+    ) -> tuple[Agent[Any], list[TResponseInputItem]]:
+        """生成官方 Agent 及可回放的 Responses 输入。"""
         if not context.get("locale"):
             context["locale"] = conversation_language(user_message)
         context["declined_bullets"] = set()
@@ -71,202 +76,101 @@ class ResumeTurnContextBuilder:
         prompt_context = agent.prompt_context_builder(context)
         system_prompt = agent.prompt_spec.render(**prompt_context)
         system_prompt += language_prompt(context["locale"])
-        tools = self.build_tools(
-            agent=agent,
-            tools_schema=tools_schema,
-            context=context,
-            confirmation_queue=confirmation_queue,
-            event_queue=event_queue,
-            event_callback=event_callback,
-            run_id=run_id,
-            executed_tools=executed_tools,
+        self.shared = dict(
+            agent=agent, run_id=run_id, context=context, confirmation_queue=confirmation_queue,
+            event_queue=event_queue, event_callback=event_callback, executed_tools=executed_tools,
             stream_state=stream_state,
         )
-        pi_context = AgentContext(
-            system_prompt=system_prompt,
-            messages=self.history_messages(
-                conversation_history,
-                agent.max_history_messages,
-            ),
-            tools=tools,
-        )
-        stream_state["tool_profile"] = tool_profile
-        stream_state["tool_names"] = self.tool_names_from_schemas(tools_schema)
-        stream_state["prompt_chars"] = len(system_prompt)
-        prompts: list[Message] = [UserMessage(content=[TextContent(text=user_message)])]
-        config = build_openai_agents_loop_config(agent)
-        stream_state["provider"] = config.model.provider
-        stream_state["model"] = config.model.id
-        return pi_context, prompts, config
+        provider = normalized_openai_agents_provider()
+        name = openai_agents_chat_model_name()
+        inputs = resume_chat_history_to_messages((conversation_history or [])[-agent.max_history_messages:])
+        inputs.append({"role": "user", "content": user_message})
+        tools = [self.build_tool(schema["function"]) for schema in tools_schema]
+        stream_state.update(tool_profile=tool_profile, tool_names=context["available_tool_names"],
+                            prompt_chars=len(system_prompt), provider=model_provider_name(provider),
+                            model=name, locale=context["locale"], message_count=len(inputs), tool_count=len(tools))
+        return Agent(
+            name="Resume optimizer", instructions=system_prompt, model=sdk_model or name,
+            model_settings=model_settings(agent, provider), tools=list(tools),
+            tool_use_behavior=tool_use_behavior,
+        ), inputs
 
-    def build_tools(
-        self,
-        *,
-        agent: AgentDefinition,
-        tools_schema: list[dict[str, Any]],
-        context: dict[str, Any],
-        confirmation_queue: asyncio.Queue | None,
-        event_queue: asyncio.Queue[Any] | None,
-        event_callback: RuntimeEventCallback | None,
-        run_id: str,
-        executed_tools: list[dict[str, Any]],
-        stream_state: dict[str, Any],
-    ) -> list[AgentTool]:
-        """用于根据当前 profile 构建模型可见工具。"""
-        tools: list[AgentTool] = []
-        lock = asyncio.Lock()
-        for schema in tools_schema:
-            function = schema.get("function", {})
-            tool_name = function.get("name")
-            if not isinstance(tool_name, str) or not tool_name:
-                continue
-            tools.append(
-                self.build_tool(
-                    agent=agent,
-                    tool_name=tool_name,
-                    function=function,
-                    context=context,
-                    confirmation_queue=confirmation_queue,
-                    event_queue=event_queue,
-                    event_callback=event_callback,
-                    run_id=run_id,
-                    executed_tools=executed_tools,
-                    lock=lock,
-                    stream_state=stream_state,
-                )
+    async def decide(self, interruption: ToolApprovalItem) -> tuple[bool, str | None]:
+        """使用 SDK 的调用标识匹配预览，拒绝缺失标识的审批。"""
+        if not interruption.call_id or not interruption.name:
+            raise ValueError("Missing SDK tool approval identity")
+        with operation("tool.decision") as data:
+            data.update(tool_fields(interruption.name, interruption.call_id))
+            approved, message = await self.tool_stage.handle_sdk_tool_approval(
+                **self.shared, call_id=interruption.call_id, tool_name=interruption.name,
             )
-        return tools
+            data["confirmed"] = approved
+            return approved, message
 
-    def build_tool(
-        self,
-        *,
-        agent: AgentDefinition,
-        tool_name: str,
-        function: dict[str, Any],
-        context: dict[str, Any],
-        confirmation_queue: asyncio.Queue | None,
-        event_queue: asyncio.Queue[Any] | None,
-        event_callback: RuntimeEventCallback | None,
-        run_id: str,
-        executed_tools: list[dict[str, Any]],
-        lock: asyncio.Lock,
-        stream_state: dict[str, Any],
-    ) -> AgentTool:
-        """用于构建单个 pi-agent-core 工具对象。"""
+    def build_tool(self, function: dict[str, Any]) -> FunctionTool:
+        """让预览和执行使用相同的参数与调用 ID。"""
+        name = function["name"]
+        parameters = function.get("parameters") or {}
+        auto = name in self.shared["agent"].auto_execute_tool_names
 
-        async def execute(
-            tool_call_id: str,
-            params: dict[str, Any],
-            *_args: Any,
-        ) -> AgentToolResult:
-            """用于执行一次 SDK 原生工具调用。"""
-            stream_state["tool_call_count"] += 1
-            if context.get("locale") == "en" and needs_english_retry(tool_name, params):
-                message = "Retry this tool in English. Rewrite question, options, context and reason in English."
-                error = {"success": False, "recoverable": True, "message": message}
-                return AgentToolResult(content=[TextContent(text=json.dumps(error))], details=error)
-            if tool_name in agent.auto_execute_tool_names:
-                return await self.tool_stage.execute_tool_result(
-                    agent=agent,
-                    run_id=run_id,
-                    call_id=tool_call_id,
-                    tool_name=tool_name,
-                    tool_input=params,
-                    context=context,
-                    confirmation_queue=confirmation_queue,
-                    event_queue=event_queue,
-                    event_callback=event_callback,
-                    executed_tools=executed_tools,
-                    stream_state=stream_state,
-                )
-            async with lock:
-                return await self.tool_stage.execute_tool_result(
-                    agent=agent,
-                    run_id=run_id,
-                    call_id=tool_call_id,
-                    tool_name=tool_name,
-                    tool_input=params,
-                    context=context,
-                    confirmation_queue=confirmation_queue,
-                    event_queue=event_queue,
-                    event_callback=event_callback,
-                    executed_tools=executed_tools,
-                    stream_state=stream_state,
-                )
-        async def needs_sdk_approval(
-            _run_context: Any,
-            params: dict[str, Any],
-            tool_call_id: str,
-        ) -> bool:
-            """用于把 SDK needs_approval 接入现有 dry-run 预览。"""
-            if tool_name in agent.auto_execute_tool_names:
+        def wrong_language(params: dict[str, Any]) -> bool:
+            """英文简历对话中的生成文案需要先校正语言。"""
+            return self.shared["context"]["locale"] == "en" and needs_english_retry(name, params)
+
+        async def needs_approval(_run: Any, args: dict[str, Any], call_id: str) -> bool:
+            """先执行无副作用的检查，决定是否中断 SDK。"""
+            params = compact_tool_arguments(args)
+            if auto or wrong_language(params):
                 return False
-            if context.get("locale") == "en" and needs_english_retry(tool_name, params):
-                return False
-            async with lock:
+            async with self.lock:
                 return await self.tool_stage.prepare_sdk_tool_approval(
-                    agent=agent,
-                    run_id=run_id,
-                    call_id=tool_call_id,
-                    tool_name=tool_name,
-                    tool_input=params,
-                    context=context,
-                    confirmation_queue=confirmation_queue,
-                    event_queue=event_queue,
-                    event_callback=event_callback,
-                    executed_tools=executed_tools,
-                    stream_state=stream_state,
+                    **self.shared, call_id=call_id, tool_name=name, tool_input=params,
                 )
 
-        async def handle_sdk_approval(interruption: Any) -> tuple[bool, str | None]:
-            """用于处理 SDK interruption 并等待前端确认。"""
-            call_id = getattr(interruption, "call_id", None)
-            if not isinstance(call_id, str) or not call_id:
-                return True, None
-            async with lock:
-                return await self.tool_stage.handle_sdk_tool_approval(
-                    agent=agent,
-                    run_id=run_id,
-                    call_id=call_id,
-                    tool_name=tool_name,
-                    context=context,
-                    confirmation_queue=confirmation_queue,
-                    event_queue=event_queue,
-                    event_callback=event_callback,
-                    executed_tools=executed_tools,
-                    stream_state=stream_state,
-                )
+        async def invoke(ctx: Any, raw: str) -> str:
+            """用 SDK 校验过的参数调用业务工具，串行化简历写入。"""
+            params = compact_tool_arguments(json.loads(raw or "{}"))
+            self.shared["stream_state"]["tool_call_count"] += 1
+            if wrong_language(params):
+                return json.dumps({"success": False, "recoverable": True,
+                                   "message": "Retry this tool in English. Rewrite question, options, context and reason in English."})
+            with operation("tool.execute") as data:
+                data.update(tool_fields(name, ctx.tool_call_id))
+                result = await self.execute(name, ctx.tool_call_id, params, auto)
+                if result.startswith("{") and json.loads(result).get("success") is False:
+                    data["success"] = False
+                return result
 
-        built_tool = AgentTool(
-            name=tool_name,
-            description=str(function.get("description", "")),
-            parameters=self.tool_schema(function.get("parameters")),
-            execute=execute,
-        )
-        setattr(built_tool, "_sdk_needs_approval", needs_sdk_approval)
-        setattr(built_tool, "_sdk_handle_approval", handle_sdk_approval)
-        return built_tool
+        async def rejected(call_id: str, code: str) -> None:
+            """记录被 SDK 拦截的失败调用，不记录原始参数。"""
+            await self.failed_call(name, call_id, code)
 
-    @staticmethod
-    def tool_schema(value: Any) -> AgentToolSchema:
-        """用于把 OpenAI tool schema 参数转为 pi-agent-core schema。"""
-        if not isinstance(value, dict):
-            return AgentToolSchema()
-        properties = value.get("properties")
-        required = value.get("required")
-        return AgentToolSchema(
-            type=str(value.get("type") or "object"),
-            properties=properties if isinstance(properties, dict) else {},
-            required=required if isinstance(required, list) else [],
+        return FunctionTool(
+            name=name, description=function.get("description", ""),
+            params_json_schema=strict_tool_params_schema(parameters),
+            on_invoke_tool=invoke, needs_approval=needs_approval, strict_json_schema=True,
+            tool_input_guardrails=[tool_input_guardrail(parameters.get("required", []), rejected)],
+            tool_output_guardrails=[tool_output_guardrail()],
         )
 
-    @staticmethod
-    def history_messages(
-        conversation_history: list[dict[str, Any]] | None,
-        max_history_messages: int,
-    ) -> list[Message]:
-        """用于把历史消息转为 pi-agent-core 消息，保留工具流水账。"""
-        return resume_chat_history_to_messages((conversation_history or [])[-max_history_messages:])
+    async def failed_call(self, name: str, call_id: str, code: str) -> None:
+        """将失败尝试反馈给使用相同工具协议的流式和非流式调用方。"""
+        result = {"success": False, "error": code, "recoverable": True}
+        tools = self.shared["executed_tools"]
+        tools.append({"name": name, "success": False, "result": code})
+        await publish_resume_runtime_event(
+            event_queue=self.shared["event_queue"], event_callback=self.shared["event_callback"],
+            event=tool_call_failed_event(call_id=call_id, tool_id=name, tool_display_name=name,
+                                         tool_calls=tools.copy(), result=result, display_message=None),
+        )
+
+    async def execute(self, name: str, call_id: str, params: dict[str, Any], auto: bool) -> str:
+        """自动工具直接运行，写入工具共用本轮锁。"""
+        args = dict(self.shared, tool_name=name, call_id=call_id, tool_input=params)
+        if auto:
+            return await self.tool_stage.execute_tool_result(**args)
+        async with self.lock:
+            return await self.tool_stage.execute_tool_result(**args)
 
     @staticmethod
     def tool_profile(agent: AgentDefinition, context: dict[str, Any]) -> str:

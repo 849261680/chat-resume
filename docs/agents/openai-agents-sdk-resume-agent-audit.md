@@ -1,5 +1,7 @@
 # 简历优化 Agent 与 OpenAI Agents SDK 最佳实践审计报告
 
+> 这份审计记录 2026-06-12 的实现。后续迁移已移除双层工具循环。现行调用链见 [流式协议](resume-agent-stream-protocol.md)。
+
 审计时间：2026-06-12
 范围：当前简历优化 Agent 的后端 runtime、工具执行、人工确认、session/恢复、eval/trace/observability，以及前端 SSE/HITL 交互。
 
@@ -7,7 +9,7 @@
 
 当前简历优化 Agent **部分符合** OpenAI Agents SDK 最佳实践：后端已经真实使用 `openai-agents`、`Agent`、`Runner.run_streamed()`、`FunctionTool`、`needs_approval`、`RunState` 恢复、`RunConfig` trace 字段和 streaming delta；前端也能消费 SSE、展示工具确认卡、提交确认/拒绝/反馈，并恢复待确认 session。
 
-但它不是一个“完全 SDK 托管”的 Agents SDK 应用。项目仍保留自定义 `ResumeAgentLoop`、`pi_agent_core` 消息协议和应用自管 session/event store。这是合理的产品选择，因为本项目需要可见 ReAct loop、工具确认和简历持久化；但从 SDK 最佳实践角度，仍有几个明显缺口：
+但它不是一个“完全 SDK 托管”的 Agents SDK 应用。项目仍保留自定义外层循环、旧版消息协议和应用自管 session/event store。这是合理的产品选择，因为本项目需要可见 ReAct loop、工具确认和简历持久化；但从 SDK 最佳实践角度，仍有几个明显缺口：
 
 1. DeepSeek provider 分支主动 `tracing_disabled=True`，导致非 OpenAI provider 下没有 SDK trace。
 2. 自定义 ReAct loop 与 SDK 自带 turn/tool loop 并存，边界复杂，后续维护成本高。
@@ -95,7 +97,7 @@ update_memory
 ### 符合点
 
 - 真实接入 Agents SDK：`backend/app/runtime/openai_agents_adapter.py` 直接导入 `Agent`、`FunctionTool`、`RunConfig`、`Runner`、`RunState`、`RawResponsesStreamEvent`，不是只做文档声明。
-- 使用 SDK streaming：`OpenAIAgentsStreamAdapter.run_sdk_streamed()` 调用 `Runner.run_streamed(..., max_turns=40, run_config=...)`，`OpenAIAgentsStreamBridge.run_until_final()` 消费 `result.stream_events()`。
+- 使用 SDK streaming：当时的适配器调用 `Runner.run_streamed(..., max_turns=40, run_config=...)`，流式桥接层消费 `result.stream_events()`。
 - 文本 delta 是真实 streaming：adapter 只把 `response.output_text.delta` 转成 `StreamTextDeltaEvent`，外层 loop 再通过 `publish_streamed_text_delta()` 立即发给 SSE。
 - 工具通过 SDK `FunctionTool` 包装：现有业务工具 schema 被映射到 `params_json_schema`，执行通过 `on_invoke_tool` 进入业务 executor。
 - HITL 走 SDK approval：非自动执行工具被挂上 `_sdk_needs_approval` 和 `_sdk_handle_approval`，再映射到 `FunctionTool.needs_approval`。
@@ -112,7 +114,7 @@ update_memory
    - 说明：如果 DeepSeek 无法上传 OpenAI trace，这是工程上可接受的 provider 限制，但报告/README 应明确它是降级模式，不应宣称所有 provider 都具备 OpenAI 平台 trace。
 
 2. **SDK loop 与自定义 ReAct loop 双层编排。**
-   - 证据：`OpenAIAgentsStreamBridge` 内部运行 SDK 的 tool loop；外层 `ResumeAgentLoop.run()` 又按 assistant message -> tool call -> tool result 继续循环。
+   - 证据：当时的桥接层内部运行 SDK 的 tool loop；外层自研循环又按 assistant message -> tool call -> tool result 继续循环。
    - 优点：保留了产品需要的可见 ReAct、确认卡、业务日志和简历持久化。
    - 风险：SDK 已经管理 turn/tools/approvals/sessions 的一部分，外层又复制一次协议，后续 SDK 事件结构升级时，容易出现重复工具卡、漏关 pending、文本重复 flush、usage/trace 不一致。
 
@@ -192,7 +194,7 @@ cd backend && uv run pytest tests/test_resume_agent_runtime_boundaries.py tests/
 结果：`103 passed, 1 warning`。
 
 ```bash
-cd backend && uv run basedpyright app/runtime/openai_agents_adapter.py app/agents/resume/agent_loop.py app/agents/resume/tool_execution.py app/agents/resume/turn_context.py app/services/agent/resume_agent_stream_service.py
+cd backend && uv run basedpyright app/runtime/openai_agents_adapter.py app/agents/resume/runtime.py app/agents/resume/tool_execution.py app/agents/resume/turn_context.py app/services/agent/resume_agent_stream_service.py
 ```
 
 结果：`0 errors, 0 warnings, 0 notes`。

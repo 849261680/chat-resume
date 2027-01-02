@@ -18,7 +18,7 @@ from eval import harness
 from eval.gate_gateway import Gateway, MODEL, payload
 from eval.score import keyword_match_rate, score_tool_correctness
 from backend.evals.run_local import (
-    ResumeAgentRuntime, ScriptedStream, sample_resume, text_message, tool_message,
+    ResumeAgentRuntime, ScriptedModel, sample_resume, text_message, tool_message,
 )
 
 ROOT = harness.ROOT_DIR
@@ -73,18 +73,19 @@ def decode(choice):
     return tool_message(fn["name"], call["id"], args)
 
 
-class Probe:
+class Probe(ScriptedModel):
     """Bridge bounded responses into the existing local eval stream."""
 
     def __init__(self, case, gateway, row):
         """Keep each case independent."""
+        super().__init__([])
         self.case, self.gateway, self.row = case, gateway, row
         self.evidence = row["evidence"]
 
-    async def __call__(self, model, context, options):
+    async def next_output(self, instructions, items, settings, tools):
         """Require a new completion for each turn, including after confirmation."""
-        body = payload(model, context, options)
-        self.row["rendered_prompt_sha256"] = hashlib.sha256(context.system_prompt.encode()).hexdigest()
+        body = payload(instructions, items, settings, tools)
+        self.row["rendered_prompt_sha256"] = hashlib.sha256(instructions.encode()).hexdigest()
         schema = json.dumps(body["tools"], sort_keys=True).encode()
         self.row["tool_sha256"] = hashlib.sha256(schema).hexdigest()
         turn = len(self.evidence)
@@ -104,7 +105,7 @@ class Probe:
             self.row["checks"]["authorized"] = False
             raise ValueError("unauthorized tool")
         message = decode(choice)
-        return await ScriptedStream([message])(model, context, options)
+        return message
 
 
 def facts(case, args):
@@ -168,7 +169,7 @@ async def run_case(case, gateway, row):
     resume = fixture(case)
     before = deepcopy(resume)
     agent = harness.build_agent()
-    agent.runtime = ResumeAgentRuntime(stream_fn=Probe(case, gateway, row))
+    agent.runtime = ResumeAgentRuntime(sdk_model=Probe(case, gateway, row))
     queue = asyncio.Queue()
     events = []
     async for event in agent.optimize_stream(user_message=case["request"], resume_content=resume,

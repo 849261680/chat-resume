@@ -28,7 +28,7 @@ AI_GATEWAY_VISION_MODEL=
 | AI_GATEWAY_CHAT_MODEL | 语义评审、LLM judge、面试报告等 ChatService 请求 |
 | AI_GATEWAY_VISION_MODEL | JD 图片识别，要求支持图像输入 |
 
-后三项为空时使用主模型。切换前逐项核对并按需明确设置，原 provider 的模型名称不会自动映射。模型温度、输出上限、工具确认和用户权益逻辑沿用原路径。语音实时服务和外部评测平台不在此开关内。当前主流程没有 LangChain 或 embedding 调用。旧 pi-agent OpenRouter 适配器未接入当前简历运行时。
+后三项为空时使用主模型。切换前逐项核对并按需明确设置，原 provider 的模型名称不会自动映射。模型温度、输出上限、工具确认和用户权益逻辑沿用原路径。语音实时服务和外部评测平台不在此开关内。当前主流程没有 LangChain 或 embedding 调用。简历工具循环由 OpenAI Agents SDK 执行。
 
 [认证](https://vercel.com/docs/ai-gateway/authentication-and-byok) 使用 Bearer，固定调用 [POST /v1/chat/completions](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/chat-completions)。会忽略旧解析 provider、OpenRouter 视觉候选和调用方传入的地址、模型及凭据。Gateway 模式关闭 HTTP 重试和 OpenAI trace，不配置备用模型，不向其他服务商补发。工具多轮仍可产生多次请求。解析失败可降级到本地提取，评分可降级到本地规则。请核对实际解析方式与用量，不能仅凭上传成功或配置状态判断连通性。
 

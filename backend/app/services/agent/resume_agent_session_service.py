@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.agents.resume.language import notice
+from app.infra.database import run_db
 from app.models.resume import Resume
 from app.runtime.permissions import ConfirmationSessionManager, confirmation_manager
 from app.runtime.resume_trace import operation, tool_fields
@@ -66,21 +67,26 @@ class ResumeAgentSessionService:
         feedback: str | None = None,
     ) -> ConfirmToolResult:
         """用于确认工具。"""
-        session = self.session_store.get_session(session_id)
+        session = await run_db(self.session_store.db, self.session_store.get_session, session_id)
         if not session or session.user_id != user_id:
             raise ResumeAgentSessionNotFound(f"Session {session_id} 不存在")
         with operation("session.decision", session_id) as data:
             data.update(tool_fields(None, call_id))
-            result = await self._confirm_authorized(session, call_id, confirmed, source, feedback)
+            result, delivery = await run_db(
+                self.session_store.db, self._confirm_authorized, session, call_id, confirmed, source, feedback
+            )
+            if delivery:
+                queue, decision = delivery
+                await queue.put(decision)
             if result.duplicate:
                 data["duplicate"] = True
             else:
                 data.update(confirmed=confirmed, resumable=result.resumable)
             return result
 
-    async def _confirm_authorized(
+    def _confirm_authorized(
         self, session: AgentSession, call_id: str, confirmed: bool, source: str | None, feedback: str | None,
-    ) -> ConfirmToolResult:
+    ) -> tuple[ConfirmToolResult, tuple[Any, Any] | None]:
         """Validate the pending call and persist or enqueue the authorized decision."""
         session_id, user_id = session.id, session.user_id
         locale = (session.metadata_json or {}).get("conversation_locale", "zh")
@@ -98,7 +104,7 @@ class ResumeAgentSessionService:
 
         duplicate = ConfirmToolResult(ok=True, duplicate=True, message=notice("duplicate", locale))
         if session.status != "waiting_confirmation":
-            return duplicate
+            return duplicate, None
 
         if confirmed and session.resume_id is not None:
             revision = self.session_store.db.query(Resume.revision).filter(
@@ -110,7 +116,7 @@ class ResumeAgentSessionService:
         queue = self.confirmation_sessions.get(session_id)
         target = "paused" if queue is None else "running"
         if not self.session_store.claim_step(session, call_id, "waiting_confirmation", target):
-            return duplicate
+            return duplicate, None
         if queue is None:
             try:
                 self.session_store.append_confirmation_event(
@@ -129,15 +135,11 @@ class ResumeAgentSessionService:
                 ok=False,
                 resumable=True,
                 message=notice("resume", locale),
-            )
+            ), None
 
         self.session_store.db.commit()
-        await queue.put(
-            {"confirmed": confirmed, "feedback": clean_feedback}
-            if clean_feedback
-            else confirmed
-        )
-        return ConfirmToolResult(ok=True)
+        decision = {"confirmed": confirmed, "feedback": clean_feedback} if clean_feedback else confirmed
+        return ConfirmToolResult(ok=True), (queue, decision)
 
     @staticmethod
     def _pending_call_id(event: AgentEvent | None) -> str | None:

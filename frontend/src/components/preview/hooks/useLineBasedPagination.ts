@@ -19,6 +19,7 @@ export interface RenderableLine {
   bottom: number
   height: number
   element: HTMLElement
+  elementTop?: number
 }
 
 // 页面内容结构
@@ -29,6 +30,20 @@ export interface PageContent {
   endOffset: number
 }
 
+// 同一条目可能跨页，页内只渲染一次，并扣除上一页已显示的高度。
+export function pageFragments(lines: RenderableLine[], startOffset: number) {
+  const ids = new Map<string, Set<number>>()
+  for (const line of lines) {
+    const indexes = ids.get(line.sectionType) ?? new Set<number>()
+    indexes.add(line.lineIndex)
+    ids.set(line.sectionType, indexes)
+  }
+  const sections = new Map<string, number[]>()
+  ids.forEach((values, key) => sections.set(key, Array.from(values)))
+  const offset = Math.max(0, startOffset - (lines[0]?.elementTop ?? startOffset))
+  return { sections, offset }
+}
+
 interface VisualLineBox {
   top: number
   bottom: number
@@ -36,8 +51,8 @@ interface VisualLineBox {
 
 // 用于合并同一视觉行上的多个文本矩形。
 function mergeLineBox(boxes: VisualLineBox[], top: number, bottom: number) {
-  const existing = boxes.find(box => Math.abs(box.top - top) <= LINE_BOX_TOLERANCE)
-  if (!existing) {
+  const existing = boxes[boxes.length - 1]
+  if (!existing || top - existing.top > LINE_BOX_TOLERANCE) {
     boxes.push({ top, bottom })
     return
   }
@@ -48,31 +63,27 @@ function mergeLineBox(boxes: VisualLineBox[], top: number, bottom: number) {
 
 // 用于读取元素内每一条真实换行后的视觉文本行。
 function measureElementLineBoxes(element: HTMLElement, contentTop: number): VisualLineBox[] {
-  const boxes: VisualLineBox[] = []
+  const rects: VisualLineBox[] = []
   const range = document.createRange()
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
   const elementRect = element.getBoundingClientRect()
-  let node = walker.nextNode()
-
-  while (node) {
-    const text = node.textContent?.trim()
-    if (text) {
-      range.selectNodeContents(node)
-      Array.from(range.getClientRects()).forEach((rect) => {
-        if (rect.width > MIN_VISIBLE_RECT_SIZE && rect.height > MIN_VISIBLE_RECT_SIZE) {
-          mergeLineBox(boxes, rect.top - contentTop, rect.bottom - contentTop)
-        }
-      })
+  let node: Node | null
+  while ((node = walker.nextNode())) {
+    if (!node.textContent?.trim()) continue
+    range.selectNodeContents(node)
+    for (const rect of Array.from(range.getClientRects())) {
+      if (rect.width <= MIN_VISIBLE_RECT_SIZE || rect.height <= MIN_VISIBLE_RECT_SIZE) continue
+      rects.push({ top: rect.top - contentTop, bottom: rect.bottom - contentTop })
     }
-    node = walker.nextNode()
   }
 
-  range.detach()
+  const boxes: VisualLineBox[] = []
+  rects.sort((a, b) => a.top - b.top)
+  for (const rect of rects) mergeLineBox(boxes, rect.top, rect.bottom)
   if (boxes.length === 0) {
     return [{ top: elementRect.top - contentTop, bottom: elementRect.bottom - contentTop }]
   }
 
-  boxes.sort((a, b) => a.top - b.top)
   boxes[0].top = Math.min(boxes[0].top, elementRect.top - contentTop)
   boxes[boxes.length - 1].bottom = Math.max(boxes[boxes.length - 1].bottom, elementRect.bottom - contentTop)
   return boxes
@@ -107,6 +118,7 @@ export function measureRenderableLines(contentElement: HTMLElement | null): Rend
         bottom: box.bottom,
         height: box.bottom - box.top,
         element,
+        elementTop: elementRect.top - contentTop,
       })
     })
   })
@@ -120,6 +132,7 @@ export function measureRenderableLines(contentElement: HTMLElement | null): Rend
 }
 
 interface LineBasedPaginationOptions {
+  enabled?: boolean
   containerRef: React.RefObject<HTMLElement>
   contentRef: React.RefObject<HTMLElement>
   pageHeight?: number
@@ -149,6 +162,7 @@ export function getPageLineEndOffset(
 
 // 用于封装行based分页相关状态和行为。
 export function useLineBasedPagination({
+  enabled = true,
   containerRef,
   contentRef,
   pageHeight,
@@ -159,7 +173,7 @@ export function useLineBasedPagination({
   const [totalPages, setTotalPages] = useState(1)
   const [contentHeight, setContentHeight] = useState(0)
   const [isCalculating, setIsCalculating] = useState(false)
-  const calculationTimeoutRef = useRef<NodeJS.Timeout>()
+  const frame = useRef<number | null>(null)
   const hasCalculatedPagesRef = useRef(false)
 
   // 测量所有可分页的视觉行元素。
@@ -200,91 +214,46 @@ export function useLineBasedPagination({
     return pages.length > 0 ? pages : [{ lines: [], height: 0, startOffset: 0, endOffset: 0 }]
   }, [effectivePageHeight])
 
-  // 重新计算分页
-  const recalculatePagination = useCallback(async () => {
-    if (!containerRef.current || !contentRef.current) return
-
-    // 清除之前的计算定时器
-    if (calculationTimeoutRef.current) {
-      clearTimeout(calculationTimeoutRef.current)
-    }
-
-    const shouldShowCalculating = !hasCalculatedPagesRef.current
-    if (shouldShowCalculating) {
-      setIsCalculating(true)
-    }
-
-    try {
-      // 等待DOM更新完成
-      await new Promise(resolve => {
-        calculationTimeoutRef.current = setTimeout(resolve, 100)
-      })
-
+  // 合并同一帧的布局变化，读取完成后再更新 React。
+  const recalculatePagination = useCallback(() => {
+    if (frame.current !== null) return
+    if (!hasCalculatedPagesRef.current) setIsCalculating(true)
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null
+      if (!containerRef.current || !contentRef.current) return
       const lines = measureLines()
-      const calculatedPages = calculatePages(lines)
-      const totalHeight = lines.reduce((sum: number, l: RenderableLine) => sum + l.height, 0)
-
-      hasCalculatedPagesRef.current = true
-      const updatePaginationState = () => {
-        setPages(calculatedPages)
-        setTotalPages(calculatedPages.length)
-        setContentHeight(totalHeight)
-      }
-      if (shouldShowCalculating) {
-        updatePaginationState()
-      } else {
-        startTransition(updatePaginationState)
-      }
-    } catch (error) {
-      console.error('Pagination calculation error:', error)
-      hasCalculatedPagesRef.current = true
-      setPages([{ lines: [], height: 0, startOffset: 0, endOffset: 0 }])
-      setTotalPages(1)
-    } finally {
-      if (shouldShowCalculating) {
+      const next = calculatePages(lines)
+      const height = lines.reduce((sum, line) => sum + line.height, 0)
+      const publish = () => {
+        setPages(next)
+        setTotalPages(next.length)
+        setContentHeight(height)
         setIsCalculating(false)
       }
-    }
+      if (hasCalculatedPagesRef.current) startTransition(publish)
+      else publish()
+      hasCalculatedPagesRef.current = true
+    })
   }, [containerRef, contentRef, measureLines, calculatePages])
 
-  // 监听内容变化
+  // 即使整体高度不变，替换文字或字体也会移动分页点。
   useEffect(() => {
-    if (!contentRef.current) return
-
-    const resizeObserver = new ResizeObserver(() => {
-      recalculatePagination()
-    })
-
-    // 观察内容容器
-    resizeObserver.observe(contentRef.current)
-
-    // 观察所有子元素
-    const children = contentRef.current.children
-    for (let i = 0; i < children.length; i++) {
-      resizeObserver.observe(children[i])
-    }
-
-    // 初始计算
+    const node = contentRef.current
+    if (!enabled || !node) return
+    const resize = new ResizeObserver(recalculatePagination)
+    resize.observe(node)
+    const changes = new MutationObserver(recalculatePagination)
+    changes.observe(node, { subtree: true, childList: true, characterData: true, attributes: true })
+    document.fonts.addEventListener('loadingdone', recalculatePagination)
     recalculatePagination()
-
     return () => {
-      resizeObserver.disconnect()
-      if (calculationTimeoutRef.current) {
-        clearTimeout(calculationTimeoutRef.current)
-      }
+      resize.disconnect()
+      changes.disconnect()
+      document.fonts.removeEventListener('loadingdone', recalculatePagination)
+      if (frame.current !== null) cancelAnimationFrame(frame.current)
+      frame.current = null
     }
-  }, [contentRef, recalculatePagination])
-
-  // 监听窗口大小变化
-  useEffect(() => {
-    // 用于处理尺寸变化。
-    const handleResize = () => {
-      recalculatePagination()
-    }
-
-    window.addEventListener('resize', handleResize)
-    return () => window.removeEventListener('resize', handleResize)
-  }, [recalculatePagination])
+  }, [enabled, contentRef, recalculatePagination])
 
   return {
     pages,

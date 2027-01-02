@@ -17,7 +17,7 @@ from app.agents.resume.language import notice
 from app.entrypoints.http.deps import get_current_user
 from app.infra.config import settings
 from app.infra.rate_limit import limit
-from app.infra.database import get_db
+from app.infra.database import get_db, run_db
 from app.infra.request_context import log_context
 from app.runtime.permissions import confirmation_manager
 from app.services.agent import (
@@ -190,11 +190,13 @@ async def chat_with_resume_stream(
 
         async def replay_stream():
             """用于根据 Last-Event-ID 回放已持久化的 SSE 事件。"""
-            for payload in stream_service.replay_stream_events(
+            events = await run_db(db, stream_service.replay_stream_events,
                 session_id=session_id,
                 user_id=current_user["id"],
                 after_sequence=after_sequence,
-            ):
+            )
+            await run_db(db, db.close)
+            for payload in events:
                 public_payload = public_resume_stream_event(payload)
                 event_id = public_payload.get("event_id")
                 yield format_sse_event(
@@ -213,8 +215,8 @@ async def chat_with_resume_stream(
             },
         )
 
-    limit(db, "agent", current_user["id"], 20, 60)
-    usage_id = reserve_agent_message(
+    await run_db(db, limit, db, "agent", current_user["id"], 20, 60)
+    usage_id = await run_db(db, reserve_agent_message,
         db, current_user["id"], chat_request.resume_id, stream_input.client_request_id,
         first_message=chat_request.message if stream_input.client_request_id == "ai_first_analysis" else None,
     )
@@ -227,7 +229,7 @@ async def chat_with_resume_stream(
             worker = ResumeAgentStreamService(worker_db)
             async for event in worker.stream_events(stream_input):
                 if event.get("error"):
-                    release_agent_message(worker_db, usage_id)
+                    await run_db(worker_db, release_agent_message, worker_db, usage_id)
                 yield event
 
     async def generate_stream():
@@ -332,7 +334,7 @@ def read_stream_events(
 
 
 @router.get("/chat/pending-confirmation")
-async def get_pending_confirmation(
+def get_pending_confirmation(
     resume_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -425,7 +427,7 @@ async def confirm_tool(
 
 
 @router.post("/chat/resume-session")
-async def resume_agent_session(
+def resume_agent_session(
     http_request: Request,
     request: ResumeSessionRequest,
     current_user: dict = Depends(get_current_user),

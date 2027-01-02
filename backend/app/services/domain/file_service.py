@@ -5,6 +5,8 @@
 包括文件验证、格式转换和存储管理。
 """
 
+import asyncio
+from pathlib import Path
 import os
 import unicodedata
 import uuid
@@ -72,8 +74,7 @@ class FileService:
         file_path = os.path.join(self.upload_dir, unique_filename)
 
         # 保存文件
-        with open(file_path, "wb") as f:
-            f.write(file.content)
+        await asyncio.to_thread(Path(file_path).write_bytes, file.content)
 
         return file_path
 

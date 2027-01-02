@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 import json
 import logging
 from dataclasses import dataclass
 from threading import Lock as ThreadLock
+from concurrent.futures import Future
 from time import perf_counter
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.infra.database import run_db
 from app.models import InterviewSession, InterviewTurn
-from app.services.errors import ServiceError, ServiceValidationError
+from app.services.errors import ServiceError, ServiceNotFoundError, ServiceValidationError
 from app.services.interview.report_contract import (
     ReportGenerationError, is_english, is_placeholder, usable_report,
 )
@@ -24,7 +26,7 @@ from app.services.llm import ChatService
 
 logger = logging.getLogger(__name__)
 
-_REPORT_LOCKS: dict[int, ThreadLock] = {}
+_REPORT_LOCKS: dict[int, Future[None]] = {}
 _REPORT_LOCKS_GUARD = ThreadLock()
 
 
@@ -65,14 +67,14 @@ async def generate_interview_report(
 
 async def stream_interview_report(
     *, db: Session, user_id: int, session_id: int
-) -> AsyncIterator[InterviewReportProgressEvent]:
+) -> AsyncGenerator[InterviewReportProgressEvent, None]:
     """按真实后端步骤生成面试报告并产出进度事件。"""
     started_at = perf_counter()
     logger.info(
         "interview_report.requested",
         extra={"session_id": session_id, "user_id": user_id},
     )
-    session = get_session_for_user(db, session_id, user_id)
+    session = await run_db(db, _report_header, db, session_id, user_id)
     language = session.language
     try:
         yield _report_phase(language, "validate_session", "running", 5)
@@ -90,12 +92,10 @@ async def stream_interview_report(
                 if is_english(session.language) else "请先完成面试，再生成报告。"
             )
         yield _report_phase(session.language, "validate_session", "completed", 12)
-        if usable_report(session.report_data, session.language):
-            yield _cached_report_event(session, session_id, user_id)
-            return
-
         async with _report_lock(session_id):
-            db.refresh(session)
+            session = await run_db(db, _snapshot, db, session_id, user_id)
+            if session.status != "completed":
+                raise _generation_error(language)
             if usable_report(session.report_data, session.language):
                 yield _cached_report_event(session, session_id, user_id)
                 return
@@ -122,26 +122,50 @@ async def stream_interview_report(
         raise _generation_error(language) from exc
 
 
+def _report_header(db: Session, session_id: int, user_id: int):
+    """验证身份与状态只需两列，不预加载任何问答。"""
+    try:
+        header = db.query(InterviewSession.status, InterviewSession.language).filter_by(
+            id=session_id, user_id=user_id
+        ).first()
+        if not header:
+            raise ServiceNotFoundError("Interview session not found")
+        return header
+    finally:
+        db.close()
+
+
+def _snapshot(db: Session, session_id: int, user_id: int) -> InterviewSession:
+    """读取完整问答快照，推理和客户端等待期间不持有事务。"""
+    try:
+        return get_session_for_user(db, session_id, user_id)
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def _report_lock(session_id: int) -> AsyncIterator[None]:
-    """异步等待单个面试会话的跨线程报告生成锁。"""
-    lock = _thread_report_lock(session_id)
-    while not lock.acquire(blocking=False):
-        await asyncio.sleep(0.05)
+    """等待现有请求完成，取消等待不影响正在生成的请求。"""
+    while True:
+        with _REPORT_LOCKS_GUARD:
+            task = _thread_report_lock(session_id)
+            if not task.running():
+                task.set_running_or_notify_cancel()
+                break
+        await asyncio.shield(asyncio.wrap_future(task))
     try:
         yield
     finally:
-        lock.release()
+        with _REPORT_LOCKS_GUARD:
+            _REPORT_LOCKS.pop(session_id)
+        task.set_result(None)
 
 
-def _thread_report_lock(session_id: int) -> ThreadLock:
-    """返回单个面试会话的线程锁。"""
-    with _REPORT_LOCKS_GUARD:
-        lock = _REPORT_LOCKS.get(session_id)
-        if lock is None:
-            lock = ThreadLock()
-            _REPORT_LOCKS[session_id] = lock
-        return lock
+def _thread_report_lock(session_id: int) -> Future[None]:
+    """在注册表锁内获取当前任务。"""
+    if session_id not in _REPORT_LOCKS:
+        _REPORT_LOCKS[session_id] = Future()
+    return _REPORT_LOCKS[session_id]
 
 
 async def _stream_new_report_generation(
@@ -151,10 +175,10 @@ async def _stream_new_report_generation(
     user_id: int,
     session_id: int,
     started_at: float,
-) -> AsyncIterator[InterviewReportProgressEvent]:
+) -> AsyncGenerator[InterviewReportProgressEvent, None]:
     """生成新的面试报告并逐步产出进度事件。"""
     yield _report_phase(session.language, "load_turns", "running", 18)
-    turns = _answered_turns(db, session_id)
+    turns = [turn for turn in session.turns if turn.answer is not None]
     logger.info(
         "interview_report.turns_loaded",
         extra={
@@ -205,10 +229,9 @@ async def _stream_new_report_generation(
     yield _report_phase(session.language, "parse_report", "completed", 84)
 
     yield _report_phase(session.language, "save_report", "running", 90)
-    turn_evaluation_count = _apply_turn_evaluations(turns, report)
-    session.report_data = public_report
-    db.commit()
-    db.refresh(session)
+    session, turn_evaluation_count = await run_db(
+        db, _save_report, db, session, turns, report, public_report
+    )
     logger.info(
         "interview_report.saved",
         extra={
@@ -276,15 +299,26 @@ def _report_phase(
     )
 
 
-def _answered_turns(db: Session, session_id: int) -> list[InterviewTurn]:
-    """读取当前 session 中有回答内容的面试轮次。"""
-    return (
-        db.query(InterviewTurn)
-        .filter(InterviewTurn.session_id == session_id)
-        .filter(InterviewTurn.answer.isnot(None))
-        .order_by(InterviewTurn.turn_index.asc())
-        .all()
-    )
+def _save_report(db: Session, snapshot: InterviewSession, turns: list[InterviewTurn],
+                 report: dict[str, Any], public_report: dict[str, Any]) -> tuple[InterviewSession, int]:
+    """短事务内重新验证所有权、状态和快照，避免过期报告覆盖新结果。"""
+    try:
+        current = db.query(InterviewSession).filter_by(
+            id=snapshot.id, user_id=snapshot.user_id
+        ).with_for_update().one()
+        if usable_report(current.report_data, current.language):
+            return current, 0
+        answers = [turn for turn in current.turns if turn.answer is not None]
+        if current.status != "completed" or _report_prompt_payload(current, answers) != _report_prompt_payload(snapshot, turns):
+            raise _generation_error(snapshot.language)
+        count = _apply_turn_evaluations(answers, report)
+        current.report_data = public_report
+        db.flush()
+        db.expunge_all()
+        db.commit()
+        return current, count
+    finally:
+        db.close()
 
 
 async def _request_report_response(

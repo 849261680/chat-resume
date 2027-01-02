@@ -212,6 +212,9 @@ class AIResumeParser:
                         },
                     )
 
+                    if 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                        break
+
             except httpx.TimeoutException:
                 logger.warning(
                     "resume_parser.ai.timeout",
@@ -237,8 +240,10 @@ class AIResumeParser:
                         "http_status": e.response.status_code,
                     },
                 )
+                if 400 <= e.response.status_code < 500 and e.response.status_code not in (408, 429):
+                    raise
                 if attempt == self.max_retries - 1:
-                    raise Exception(f"API返回错误状态码: {e.response.status_code}")
+                    raise
                 await asyncio.sleep(1)
             except Exception as e:
                 logger.warning(

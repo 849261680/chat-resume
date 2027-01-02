@@ -2,7 +2,7 @@
 // 用于提供 components/preview/PaginatedResumePreview.tsx 模块。
 
 import React, { ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { useLineBasedPagination, measureRenderableLines, A4_HEIGHT, A4_WIDTH, PAGE_PADDING } from './hooks/useLineBasedPagination'
+import { pageFragments, useLineBasedPagination, measureRenderableLines, A4_HEIGHT, A4_WIDTH, PAGE_PADDING } from './hooks/useLineBasedPagination'
 import { useSmartFit } from './hooks/useSmartFit'
 import ResumePage from './ResumePage'
 import PersonalInfoPreview from './sections/PersonalInfoPreview'
@@ -45,6 +45,7 @@ interface PaginatedResumePreviewProps {
   onTotalPagesChange?: (n: number) => void
   onRenderReady?: (ready: boolean) => void
   smartFitTriggerRef?: React.MutableRefObject<(() => Promise<import('./hooks/useSmartFit').SmartFitResult>) | null>
+  thumbnail?: boolean
   viewportPadding?: number
   isContainerResizing?: boolean
 }
@@ -59,6 +60,7 @@ export default function PaginatedResumePreview({
   onTotalPagesChange,
   onRenderReady,
   smartFitTriggerRef,
+  thumbnail = false,
   viewportPadding = 8,
   isContainerResizing = false,
 }: PaginatedResumePreviewProps) {
@@ -76,17 +78,9 @@ export default function PaginatedResumePreview({
   const measureScaleRef = useRef(spacingScale)
   // 每次 measureScale 变化后 resolve 所有等待中的 Promise
   const measureScaleResolversRef = useRef<Array<() => void>>([])
-  useEffect(() => {
-    measureScaleRef.current = measureScale
-    const resolvers = measureScaleResolversRef.current.splice(0)
-    resolvers.forEach(r => r())
-  }, [measureScale])
   // SmartFit 调用：切换 measureScale 并等待 React 渲染完成
-  // 若目标 scale 与当前相同（无 state 变化），用 rAF 等 DOM 稳定后直接 resolve
   const waitForMeasureScale = useCallback((targetScale: number): Promise<void> => {
-    if (measureScaleRef.current === targetScale) {
-      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-    }
+    if (smartFitPageRef.current && measureScaleRef.current === targetScale) return Promise.resolve()
     return new Promise(resolve => {
       measureScaleResolversRef.current.push(resolve)
     })
@@ -105,7 +99,17 @@ export default function PaginatedResumePreview({
   const pageContentWidth = isFullBleedTemplate ? A4_WIDTH : PAGE_CONTENT_WIDTH
 
 
+  // 检查是否有任何内容
+  const hasContent = content.personal_info ||
+    content.summary?.text ||
+    (content.education && content.education.length > 0) ||
+    (content.work_experience && content.work_experience.length > 0) ||
+    (content.skills && content.skills.length > 0) ||
+    (content.projects && content.projects.length > 0) ||
+    (content.open_source && content.open_source.length > 0)
+
   const { pages, totalPages, isCalculating } = useLineBasedPagination({
+    enabled: Boolean(hasContent) && !thumbnail,
     containerRef,
     contentRef,
     fullBleed: isFullBleedTemplate,
@@ -119,7 +123,7 @@ export default function PaginatedResumePreview({
     return measureRenderableLines(smartFitPageRef.current)
   }, [])
 
-  const { runSmartFit } = useSmartFit({
+  const { runSmartFit, isRunning } = useSmartFit({
     currentScale: spacingScale,
     fullBleed: isFullBleedTemplate,
     onComplete: handleSmartFitComplete,
@@ -127,6 +131,12 @@ export default function PaginatedResumePreview({
     waitForMeasureScale,
     measureLines: measureSmartFitLines,
   })
+
+  // 试算节点实际挂载后才读取尺寸，同一比例无需额外等待两帧。
+  useEffect(() => {
+    measureScaleRef.current = measureScale
+    if (isRunning) measureScaleResolversRef.current.splice(0).forEach(resolve => resolve())
+  }, [isRunning, measureScale])
 
   // 将 runSmartFit 暴露给父组件
   React.useEffect(() => {
@@ -250,7 +260,7 @@ export default function PaginatedResumePreview({
 
 
   // 渲染所有内容用于正式分页测量
-  const paginationMeasurementContent = useMemo(() => (
+  const paginationMeasurementContent = useMemo(() => !thumbnail && (
     <div
       ref={contentRef}
       className={`${isFullBleedTemplate ? 'resume-page ' : ''}resume-template-${templateStyle} invisible absolute -top-[9999px] left-0 pointer-events-none`}
@@ -263,10 +273,10 @@ export default function PaginatedResumePreview({
       {renderVisibleModules()}
     </div>
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [content, visibleModules, moduleOrderKey, paginationSpacingScale, templateStyle, pageContentWidth])
+  ), [thumbnail, content, visibleModules, moduleOrderKey, paginationSpacingScale, templateStyle, pageContentWidth])
 
   // 智能一页试算专用页面；保留真实页面盒模型，但不裁剪溢出内容，避免误判为一页。
-  const smartFitMeasurementContent = useMemo(() => (
+  const smartFitMeasurementContent = useMemo(() => isRunning && (
     <div
       className={`resume-page resume-template-${templateStyle} invisible absolute -top-[9999px] left-0 pointer-events-none bg-white border border-gray-200 print:hidden`}
       style={{
@@ -291,7 +301,7 @@ export default function PaginatedResumePreview({
       </div>
     </div>
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [content, visibleModules, moduleOrderKey, measureScale, templateStyle, pageContentWidth])
+  ), [isRunning, content, visibleModules, moduleOrderKey, measureScale, templateStyle, pageContentWidth])
 
   // 用于按行断点渲染页面切片。
   const renderPageSlice = (pageIndex: number) => {
@@ -300,7 +310,7 @@ export default function PaginatedResumePreview({
       return null
     }
 
-    const offset = pageIndex === 0 ? 0 : page.startOffset
+    const { sections, offset } = pageFragments(page.lines, pageIndex === 0 ? 0 : page.startOffset)
     const sliceHeight = pageIndex === 0 ? page.endOffset : page.height
 
     return (
@@ -319,20 +329,15 @@ export default function PaginatedResumePreview({
             ['--spacing-scale' as string]: String(spacingScale),
           }}
         >
-          {renderVisibleModules()}
+          {visibleModules.map(({ type }) => {
+            const indexes = sections.get(SECTION_ID_MAP[type])
+            const section = indexes && renderModule(type, indexes)
+            return section ? React.cloneElement(section, { key: type }) : null
+          })}
         </div>
       </div>
     )
   }
-
-  // 检查是否有任何内容
-  const hasContent = content.personal_info ||
-    content.summary?.text ||
-    (content.education && content.education.length > 0) ||
-    (content.work_experience && content.work_experience.length > 0) ||
-    (content.skills && content.skills.length > 0) ||
-    (content.projects && content.projects.length > 0) ||
-    (content.open_source && content.open_source.length > 0)
 
   if (!hasContent) {
     return (
@@ -341,6 +346,19 @@ export default function PaginatedResumePreview({
           <div className="text-6xl mb-4">📄</div>
           <p className="text-lg font-medium mb-2">{t('emptyTitle')}</p>
           <p className="text-sm">{t('emptyDescription')}</p>
+        </div>
+      </div>
+    )
+  }
+
+  // 列表卡片只显示首页顶部，不创建分页与试算的隐藏文档。
+  if (thumbnail) {
+    return (
+      <div ref={containerRef} className="w-full overflow-hidden">
+        <div style={{ transform: 'scale(' + scale + ')', transformOrigin: 'top left', ['--spacing-scale' as string]: String(spacingScale) }}>
+          <ResumePage pageNumber={1} totalPages={1} templateStyle={templateStyle}>
+            {renderVisibleModules()}
+          </ResumePage>
         </div>
       </div>
     )

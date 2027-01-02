@@ -118,6 +118,7 @@ function VoicePanel({
 
 
 
+  const persistedText = useRef<string | null>(null)
   const appendMessage = useCallback((role: ConversationMessage['role'], content: string) => {
     const text = content.trim()
     if (isNoiseTranscript(text)) return
@@ -140,7 +141,8 @@ function VoicePanel({
       ]
     })
     setTurnStatus(role === 'interviewer' ? 'user' : 'interviewer')
-    onPersistMessage?.(role, text)
+    if (persistedText.current !== role + text) onPersistMessage?.(role, text)
+    persistedText.current = null
   }, [isNoiseTranscript, normalizeTranscriptText, onPersistMessage])
 
   const clearCandidateFinalizeTimer = useCallback(() => {
@@ -418,6 +420,9 @@ function VoicePanel({
         }
         try {
           const msg = JSON.parse(ev.data)
+          // 仅对服务器未保存或本地补全的文本补发 HTTP 请求。
+          const speaker = msg.event === 451 || msg.event === 459 ? 'candidate' : 'interviewer'
+          persistedText.current = msg.persisted ? speaker + msg.text.trim() : null
           if (msg.type === 'ready') {
             updateStatus('connected')
             setTurnStatus('user')

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import case, func
-from sqlalchemy.orm import Session, noload
+from sqlalchemy.orm import Session, noload, load_only
 
 from app.models import InterviewSession, InterviewTurn
 from app.services.domain import ResumeService
@@ -232,6 +232,8 @@ def list_interview_sessions(*, db: Session, user_id: int) -> list[dict[str, Any]
                 )
             ).label("answered_turn_count"),
         )
+        .join(InterviewSession, InterviewSession.id == InterviewTurn.session_id)
+        .filter(InterviewSession.user_id == user_id)
         .group_by(InterviewTurn.session_id)
         .subquery()
     )
@@ -284,21 +286,40 @@ def record_voice_interview_message(
     session_id: int,
     role: str,
     text: str,
+    user_id: int | None = None,
 ) -> InterviewTurn | None:
     """把实时语音面试文本落到 interview_turns。
 
     面试官消息作为 question，候选人消息作为最近一轮 question 的 answer。
     """
     content = text.strip()
-    if not content:
-        return None
-
     session = (
-        db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
+        db.query(InterviewSession)
+        .options(noload(InterviewSession.turns), load_only(
+            InterviewSession.user_id, InterviewSession.current_round_index, InterviewSession.started_at, InterviewSession.status
+        ))
+        .filter(InterviewSession.id == session_id)
+        .with_for_update()
+        .first()
     )
-    if not session:
+    if user_id is not None and (not session or session.user_id != user_id):
+        db.rollback()
+        raise ServiceNotFoundError("Interview session not found")
+    if not session or not content or session.status == "completed":
+        db.rollback()
         return None
+    try:
+        result = _append_voice_message(db, session, role, content)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
 
+
+def _append_voice_message(db: Session, session: InterviewSession, role: str, content: str) -> InterviewTurn | None:
+    """在已锁定的面试内只处理最近一轮，重复消息也由调用方结束事务。"""
+    session_id = session.id
     latest = (
         db.query(InterviewTurn)
         .filter(InterviewTurn.session_id == session_id)
@@ -315,8 +336,6 @@ def record_voice_interview_message(
             return latest
         if latest and not latest.answer and latest.question.strip() in content:
             latest.question = content
-            db.commit()
-            db.refresh(latest)
             return latest
 
         next_turn_index = (latest.turn_index + 1) if latest else 0
@@ -334,8 +353,6 @@ def record_voice_interview_message(
         if not session.started_at:
             session.started_at = now()
         db.add(turn)
-        db.commit()
-        db.refresh(turn)
         return turn
 
     if role == "candidate":
@@ -363,8 +380,6 @@ def record_voice_interview_message(
         session.status = "in_progress"
         if not session.started_at:
             session.started_at = now()
-        db.commit()
-        db.refresh(latest)
         return latest
 
     return None

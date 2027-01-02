@@ -266,6 +266,13 @@ def _extract_request_token(request: Request) -> str:
     )
 
 
+def _authenticate_request(token: str):
+    """在同一工作线程完成鉴权并归还连接。"""
+    with _auth_db_session() as db:
+        claims, user = authenticate_token_with_db(token, db)
+        return claims, user, db.get_bind().engine
+
+
 @app.middleware("http")
 async def authenticate_protected_api_requests(request: Request, call_next):
     """用于在进入敏感 API 前统一完成服务端身份鉴权。"""
@@ -275,9 +282,7 @@ async def authenticate_protected_api_requests(request: Request, call_next):
 
     try:
         token = _extract_request_token(request)
-        with _auth_db_session() as db:
-            claims, current_user = authenticate_token_with_db(token, db)
-            usage_engine = db.get_bind().engine
+        claims, current_user, usage_engine = await asyncio.to_thread(_authenticate_request, token)
         request.state.current_user_claims = claims
         request.state.current_user = current_user
     except HTTPException as exc:

@@ -317,6 +317,9 @@ class ResumeAgentLoop:
                     )
                 delta = visible_text_delta(raw_event)
                 if delta:
+                    if not text_deltas:
+                        logger.info("resume_agent.model.first_text run=%s model_wait_ms=%.2f",
+                                    run_id, (perf_counter() - llm_started_at) * 1000)
                     if state["first_token_latency_ms"] is None:
                         state["first_token_latency_ms"] = round(
                             (perf_counter() - state["started_at"]) * 1000,

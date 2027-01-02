@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.entrypoints.http.deps import get_current_user, get_current_user_claims
 from app.infra.database import get_db
+from app.models.resume import Resume
 from app.schemas.resume import (
     JobPostCreate,
     JobPostResponse,
@@ -75,7 +76,7 @@ def _build_resume_list_item(resume) -> ResumeListItem:
 
 
 @router.get("/job-posts", response_model=list[JobPostResponse])
-async def get_job_posts(
+def get_job_posts(
     query: str = "",
     limit: int = 20,
     current_user: dict = Depends(get_current_user_claims),
@@ -91,7 +92,7 @@ async def get_job_posts(
 
 
 @router.post("/job-posts", response_model=JobPostResponse)
-async def create_job_post(
+def create_job_post(
     payload: JobPostCreate,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -107,7 +108,7 @@ async def create_job_post(
 
 
 @router.get("/job-posts/{job_post_id}", response_model=JobPostResponse)
-async def get_job_post(
+def get_job_post(
     job_post_id: int,
     current_user: dict = Depends(get_current_user_claims),
     db: Session = Depends(get_db),
@@ -123,8 +124,30 @@ async def get_job_post(
     return job_post
 
 
+@router.get("/choices")
+def resume_choices(current_user: dict = Depends(get_current_user_claims), db: Session = Depends(get_db)):
+    """面试选择器只读取标题和岗位，避免反序列化简历全文。"""
+    job = Resume.content["job_application"]
+    rows = db.query(Resume.id, Resume.title, job["target_title"].as_string(),
+                    job["target_company"].as_string()).filter(Resume.owner_id == current_user["id"])
+    return [{"id": key, "title": title, "target_title": role or "", "target_company": company or ""}
+            for key, title, role, company in rows]
+
+
+@router.get("/{resume_id}/job-application")
+def resume_application(resume_id: int, current_user: dict = Depends(get_current_user_claims),
+                       db: Session = Depends(get_db)):
+    """仅在选中后读取该简历的 JD。"""
+    row = db.query(Resume.content["job_application"]["jd_text"].as_string()).filter(
+        Resume.owner_id == current_user["id"], Resume.id == resume_id
+    ).first()
+    if not row:
+        raise HTTPException(404, "Resume not found")
+    return {"jd_text": row[0] or ""}
+
+
 @router.get("/", response_model=List[ResumeListItem])
-async def get_resumes(
+def get_resumes(
     current_user: dict = Depends(get_current_user_claims), db: Session = Depends(get_db)
 ):
     """用于返回当前用户拥有的全部简历列表。"""
@@ -134,7 +157,7 @@ async def get_resumes(
 
 
 @router.post("/", response_model=ResumeResponse)
-async def create_resume(
+def create_resume(
     resume_create: ResumeCreate,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -146,7 +169,7 @@ async def create_resume(
 
 
 @router.get("/{resume_id}", response_model=ResumeResponse)
-async def get_resume(
+def get_resume(
     resume_id: int,
     current_user: dict = Depends(get_current_user_claims),
     db: Session = Depends(get_db),
@@ -187,7 +210,7 @@ async def get_resume(
 
 
 @router.put("/{resume_id}", response_model=ResumeResponse)
-async def update_resume(
+def update_resume(
     resume_id: int,
     resume_update: ResumeUpdate,
     current_user: dict = Depends(get_current_user),
@@ -227,7 +250,7 @@ async def update_resume(
 
 
 @router.put("/{resume_id}/layout", response_model=ResumeResponse)
-async def update_resume_layout(
+def update_resume_layout(
     resume_id: int,
     layout: LayoutConfigUpdate,
     current_user: dict = Depends(get_current_user),
@@ -250,7 +273,7 @@ async def update_resume_layout(
 
 
 @router.delete("/{resume_id}")
-async def delete_resume(
+def delete_resume(
     resume_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -319,7 +342,7 @@ def _check_resume_access(
 
 
 @router.get("/{resume_id}/chat-messages", response_model=List[ChatMessageOut])
-async def get_chat_messages(
+def get_chat_messages(
     resume_id: int,
     current_user: dict = Depends(get_current_user_claims),
     db: Session = Depends(get_db),
@@ -332,7 +355,7 @@ async def get_chat_messages(
 
 
 @router.post("/{resume_id}/chat-messages", response_model=List[ChatMessageOut])
-async def append_chat_messages(
+def append_chat_messages(
     resume_id: int,
     messages: List[ChatMessageIn],
     current_user: dict = Depends(get_current_user_claims),
@@ -349,7 +372,7 @@ async def append_chat_messages(
 
 
 @router.delete("/{resume_id}/chat-messages")
-async def clear_chat_messages(
+def clear_chat_messages(
     resume_id: int,
     current_user: dict = Depends(get_current_user_claims),
     db: Session = Depends(get_db),

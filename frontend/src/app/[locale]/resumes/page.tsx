@@ -147,6 +147,7 @@ function ResumeCardPreview({
       {resume.preview_content ? (
         <div className="pointer-events-none h-full select-none">
           <PaginatedResumePreview
+            thumbnail
             content={resume.preview_content as ResumeContent}
             moduleOrder={moduleOrder}
             spacingScale={layoutConfig.spacingScale}
@@ -261,6 +262,7 @@ export default function ResumesPage() {
   const router = useRouter()
   const [mounted, setMounted] = useState(false)
   const [uploadPhase, setUploadPhase] = useState<'uploadStart' | 'uploadParsing' | null>(null)
+  const [partial, setPartial] = useState<{ file: File; job: string; id: number } | null>(null)
   const uploadLoading = uploadPhase !== null
   const [resumes, setResumes] = useState<Resume[]>([])
   const [resumesLoading, setResumesLoading] = useState(true)
@@ -329,11 +331,11 @@ export default function ResumesPage() {
     const startedAt = Date.now()
     while (Date.now() - startedAt < UPLOAD_JOB_TIMEOUT_MS) {
       const job = await resumeApi.getResumeUploadJob(jobId)
-      if (job.status === 'completed') {
+      if (job.status === 'completed' || job.status === 'partial') {
         if (!job.resume_id) {
           throw new Error(t('parseMissingId'))
         }
-        return job.resume_id
+        return { id: job.resume_id, partial: job.status === 'partial' }
       }
       if (job.status === 'failed') {
         if (job.error === 'upload_no_text') throw new Error(t('noText'))
@@ -358,11 +360,23 @@ export default function ResumesPage() {
       toast.error(t('uploadSizeError'))
       return
     }
+    setPartial(null)
+    await parseFile(file)
+  }
+
+  // 原文件仅保留在当前页面，重试只更新未编辑的同一份草稿。
+  const parseFile = async (file: File, retryId?: string) => {
     setUploadPhase('uploadStart')
     try {
-      const job = await resumeApi.uploadResume(file)
+      const job = await resumeApi.uploadResume(file, retryId)
       setUploadPhase('uploadParsing')
-      const resumeId = await waitForUploadJob(job.job_id)
+      const result = await waitForUploadJob(job.job_id)
+      if (result.partial) {
+        setPartial({ file, job: job.job_id, id: result.id })
+        return
+      }
+      setPartial(null)
+      const resumeId = result.id
       toast.success(t('uploadDone'), { id: 'upload' })
       router.push(`/resume/${resumeId}/edit?firstRun=1`)
     } catch (error) {
@@ -491,6 +505,15 @@ export default function ResumesPage() {
         </aside>
 
       <main className="flex-1 overflow-y-auto px-8 py-7" style={{ backgroundColor: '#f9fafb' }}>
+        {partial && !uploadPhase && (
+          <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
+            <p>{t('partialUpload')}</p>
+            <div className="mt-3 flex gap-4 font-semibold">
+              <button onClick={() => void parseFile(partial.file, partial.job)}>{t('retryParse')}</button>
+              <button onClick={() => router.push('/resume/' + partial.id + '/edit')}>{t('editPartial')}</button>
+            </div>
+          </div>
+        )}
         {uploadPhase && (
           <div role="status" className="sticky top-0 z-10 mb-4 rounded-lg bg-blue-50 px-4 py-3 text-sm text-blue-900">
             {t(uploadPhase)}

@@ -563,10 +563,11 @@ class VolcengineVoiceService:
             if greeting:
                 await volc_ws.send(_build_say_hello_frame(session_id, greeting))
                 if on_text_message:
-                    on_text_message("interviewer", greeting)
+                    await asyncio.to_thread(on_text_message, "interviewer", greeting)
                 await client_ws.send_json(
                     {
                         "type": "greeting",
+                        "persisted": bool(on_text_message),
                         "role": "interviewer",
                         "text": greeting,
                     }
@@ -840,7 +841,7 @@ class VolcengineVoiceService:
                                             len(text or ""),
                                         )
                                 if on_text_message and role and text and is_final:
-                                    on_text_message(role, text)
+                                    await asyncio.to_thread(on_text_message, role, text)
                                 if role and is_final:
                                     pending_text_by_role.pop(role, None)
                                 await client_ws.send_json(
@@ -850,6 +851,7 @@ class VolcengineVoiceService:
                                         "data": event_data,
                                         "text": text,
                                         "is_final": is_final,
+                                        "persisted": bool(on_text_message and role and text and is_final),
                                         "turn_id": event_data.get("reqid")
                                         or event_data.get("trace_id")
                                         or f"{event}-{msg_count}",

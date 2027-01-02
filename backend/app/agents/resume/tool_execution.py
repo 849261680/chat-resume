@@ -589,7 +589,10 @@ class ResumeToolExecutionStage:
         context: dict[str, Any],
     ) -> dict[str, Any]:
         """用于兼容同步和异步业务工具执行器。"""
-        result = agent.tool_executor(tool_call, context)
+        if tool_call.get("function", {}).get("name") in {"read_job_post", "list_job_posts"}:
+            result = await asyncio.to_thread(agent.tool_executor, tool_call, context)
+        else:
+            result = agent.tool_executor(tool_call, context)
         if inspect.isawaitable(result):
             return await result
         return result

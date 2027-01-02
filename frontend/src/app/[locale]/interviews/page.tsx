@@ -6,14 +6,14 @@
  * 用于让用户在进入面试前选择简历、补充岗位上下文，并查看历史面试记录。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAuth } from '@/lib/auth'
 import { useRouter } from '@/i18n/navigation'
 import { motion } from 'framer-motion'
 import { Link } from '@/i18n/navigation'
 import { useEntitlements } from '@/hooks/useEntitlements'
 import MainNavigation from '@/components/layout/MainNavigation'
-import { resumeApi, type InterviewSessionSummary, type Resume, type ResumeListItem } from '@/lib/api'
+import { resumeApi, type InterviewSessionSummary, type ResumeChoice } from '@/lib/api'
 import { formatApiErrorMessage } from '@/lib/apiErrors'
 import { useLocale, useTranslations } from 'next-intl'
 import { toInterviewLanguage, type AppLocale } from '@/i18n/routing'
@@ -30,19 +30,6 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline'
-
-/**
- * 用于从简历列表和详情中提取岗位与 JD 的默认值。
- */
-// 用于读取面试默认值。
-function readInterviewDefaults(resumeItem?: ResumeListItem, resumeDetail?: Resume | null) {
-  const jobApplication = resumeDetail?.content?.job_application || {}
-  return {
-    targetCompany: jobApplication.target_company || resumeItem?.target_company || '',
-    targetTitle: jobApplication.target_title || resumeItem?.target_title || '',
-    jdText: jobApplication.jd_text || '',
-  }
-}
 
 const LIST_BLUE = '#2563eb'
 const LIST_BLUE_HOVER = '#1d4ed8'
@@ -396,13 +383,12 @@ function LiveInterviews() {
   const locale = useLocale() as AppLocale
   const t = useTranslations('interview')
   const common = useTranslations('common')
-  const resumeCacheRef = useRef<Record<number, Resume>>({})
 
   const [mounted, setMounted] = useState(false)
   const [loading, setLoading] = useState(true)
   const [pageError, setPageError] = useState<string | null>(null)
   const [sessions, setSessions] = useState<InterviewSessionSummary[]>([])
-  const [resumes, setResumes] = useState<ResumeListItem[]>([])
+  const [resumes, setResumes] = useState<ResumeChoice[]>([])
   const [showCreateInterviewPanel, setShowCreateInterviewPanel] = useState(false)
   const [selectedResumeId, setSelectedResumeId] = useState('')
   const [selectedResumeLoading, setSelectedResumeLoading] = useState(false)
@@ -444,7 +430,7 @@ function LiveInterviews() {
     setLoading(true)
     setPageError(null)
 
-    Promise.all([resumeApi.getResumes(), resumeApi.listInterviewSessions()])
+    Promise.all([resumeApi.getResumeChoices(), resumeApi.listInterviewSessions()])
       .then(([loadedResumes, loadedSessions]) => {
         if (!active) return
         setResumes(loadedResumes)
@@ -469,6 +455,7 @@ function LiveInterviews() {
    */
   useEffect(() => {
     if (!mounted || !isAuthenticated || !selectedResumeId) {
+      setSelectedResumeLoading(false)
       setTargetCompany('')
       setTargetTitle('')
       setJdText('')
@@ -478,38 +465,15 @@ function LiveInterviews() {
 
     const resumeId = Number(selectedResumeId)
     const resumeItem = resumes.find((item) => item.id === resumeId)
-    const cachedResume = resumeCacheRef.current[resumeId]
-    const initialDefaults = readInterviewDefaults(resumeItem, cachedResume)
-
     let active = true
     setSelectedResumeLoading(true)
     setFormError(null)
-    setTargetCompany(initialDefaults.targetCompany)
-    setTargetTitle(initialDefaults.targetTitle)
-    setJdText(initialDefaults.jdText)
-
-    // 用于应用简历默认值。
-    const applyResumeDefaults = (resumeDetail?: Resume | null) => {
-      if (!active) return
-      const defaults = readInterviewDefaults(resumeItem, resumeDetail)
-      setTargetCompany(defaults.targetCompany)
-      setTargetTitle(defaults.targetTitle)
-      setJdText(defaults.jdText)
-    }
-
-    if (cachedResume) {
-      applyResumeDefaults(cachedResume)
-      setSelectedResumeLoading(false)
-      return () => {
-        active = false
-      }
-    }
-
-    resumeApi.getResume(resumeId)
-      .then((resumeDetail) => {
-        if (!active) return
-        resumeCacheRef.current[resumeId] = resumeDetail
-        applyResumeDefaults(resumeDetail)
+    setTargetCompany(resumeItem?.target_company || '')
+    setTargetTitle(resumeItem?.target_title || '')
+    setJdText('')
+    resumeApi.getResumeJob(resumeId)
+      .then(({ jd_text }) => {
+        if (active) setJdText(current => current || jd_text)
       })
       .catch((error) => {
         if (!active) return

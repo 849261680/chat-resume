@@ -92,7 +92,7 @@ def _get_cached_request_value(request: Request, key: str) -> Any:
     return getattr(request.state, key, None)
 
 
-async def get_current_user_claims(
+def get_current_user_claims(
     request: Request,
     token: str | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -109,7 +109,7 @@ async def get_current_user_claims(
     return claims
 
 
-async def get_current_user(
+def get_current_user(
     request: Request,
     token: str | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -157,7 +157,7 @@ async def get_current_user(
     return current_user
 
 
-async def require_active_subscription(
+def require_active_subscription(
     current_user: dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 # ── 结构定义 ────────────────────────────────────────────────
 
@@ -21,19 +20,6 @@ class EvalCase:
     optimized: str  # 优化后 bullet
     expected_good: bool  # 期望是好优化
     notes: str = ""  # 为什么好/坏
-
-
-@dataclass
-class EvalResult:
-    """单条评测结果。"""
-
-    case: EvalCase
-    rule_score: float
-    llm_score: float | None = None
-    combined_score: float = 0.0
-    passed: bool = False
-    llm_dimensions: list[dict[str, Any]] | None = None
-    llm_summary: str = ""
 
 
 # ── 评测数据集 ──────────────────────────────────────────────

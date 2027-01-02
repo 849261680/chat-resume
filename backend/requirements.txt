@@ -23,8 +23,6 @@ anyio==4.16.0 ; python_full_version >= '3.15'
     #   sse-starlette
     #   starlette
     #   watchfiles
-async-timeout==5.0.1 ; python_full_version <= '3.11.2'
-    # via redis
 attrs==26.1.0
     # via
     #   jsonschema
@@ -33,22 +31,14 @@ bcrypt==4.0.1
     # via
     #   chat-resume-backend
     #   passlib
-blis==0.7.11
-    # via thinc
 braintrust==0.59.0
     # via chat-resume-backend
-catalogue==2.0.10
-    # via
-    #   spacy
-    #   srsly
-    #   thinc
 certifi==2026.11.20
     # via
     #   braintrust
     #   httpcore
     #   httpx
     #   requests
-    #   volcengine-python-sdk
 cffi==2.0.0 ; python_full_version < '3.15' and platform_python_implementation != 'PyPy'
     # via cryptography
 cffi==2.1.1 ; python_full_version >= '3.15' and platform_python_implementation != 'PyPy'
@@ -60,31 +50,17 @@ charset-normalizer==3.4.7
 chevron==0.14.0
     # via braintrust
 click==8.3.2
-    # via
-    #   typer
-    #   uvicorn
-cloudpathlib==0.16.0
-    # via weasel
+    # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via
     #   click
     #   loguru
     #   tqdm
     #   uvicorn
-    #   wasabi
-confection==0.1.5
-    # via
-    #   thinc
-    #   weasel
 cryptography==51.0.1
     # via
     #   pdfminer-six
     #   pyjwt
-cymem==2.0.13
-    # via
-    #   preshed
-    #   spacy
-    #   thinc
 distro==1.9.0
     # via openai
 dnspython==2.9.2
@@ -124,7 +100,7 @@ idna==3.22
     #   httpx
     #   requests
 jinja2==3.1.6
-    # via spacy
+    # via chat-resume-backend
 jiter==0.21.0
     # via openai
 jsonschema==4.26.0
@@ -133,8 +109,6 @@ jsonschema==4.26.0
     #   mcp
 jsonschema-specifications==2025.9.1
     # via jsonschema
-langcodes==3.5.1
-    # via spacy
 loguru==0.7.3
     # via chat-resume-backend
 lxml==6.1.0
@@ -145,26 +119,12 @@ mako==1.3.12
     # via
     #   alembic
     #   chat-resume-backend
-markdown-it-py==4.0.0
-    # via rich
 markupsafe==3.0.3
     # via
     #   jinja2
     #   mako
 mcp==1.30.0
     # via openai-agents
-mdurl==0.1.2
-    # via markdown-it-py
-murmurhash==1.0.15
-    # via
-    #   preshed
-    #   spacy
-    #   thinc
-numpy==2.4.4
-    # via
-    #   blis
-    #   spacy
-    #   thinc
 openai==2.41.1
     # via
     #   chat-resume-backend
@@ -172,11 +132,7 @@ openai==2.41.1
 openai-agents==0.17.4
     # via chat-resume-backend
 packaging==26.1
-    # via
-    #   braintrust
-    #   spacy
-    #   thinc
-    #   weasel
+    # via braintrust
 passlib==1.7.4
     # via chat-resume-backend
 pdfminer-six==20251230
@@ -185,10 +141,6 @@ pi-agent-core==0.1.1
     # via chat-resume-backend
 playwright==1.58.0
     # via chat-resume-backend
-preshed==3.0.13
-    # via
-    #   spacy
-    #   thinc
 psycopg2-binary==2.9.9
     # via chat-resume-backend
 pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
@@ -198,16 +150,12 @@ pycryptodome==3.23.0
 pydantic==2.13.1
     # via
     #   chat-resume-backend
-    #   confection
     #   fastapi
     #   mcp
     #   openai
     #   openai-agents
     #   pi-agent-core
     #   pydantic-settings
-    #   spacy
-    #   thinc
-    #   weasel
 pydantic-core==2.46.1
     # via pydantic
 pydantic-settings==2.16.4
@@ -216,14 +164,10 @@ pydantic-settings==2.16.4
     #   mcp
 pyee==13.0.1
     # via playwright
-pygments==2.20.0
-    # via rich
 pyjwt==2.15.1
     # via
     #   chat-resume-backend
     #   mcp
-python-dateutil==2.9.0.post0
-    # via volcengine-python-sdk
 python-docx==1.1.0
     # via chat-resume-backend
 python-dotenv==1.2.2
@@ -239,8 +183,6 @@ pywin32==311 ; sys_platform == 'win32'
     # via mcp
 pyyaml==6.0.3
     # via uvicorn
-redis==5.0.1
-    # via chat-resume-backend
 referencing==0.37.0
     # via
     #   jsonschema
@@ -249,44 +191,16 @@ requests==2.33.1
     # via
     #   braintrust
     #   openai-agents
-    #   spacy
-    #   weasel
-rich==15.0.0
-    # via chat-resume-backend
 rpds-py==0.30.0
     # via
     #   jsonschema
     #   referencing
-setuptools==84.2.1
-    # via
-    #   spacy
-    #   thinc
-six==1.17.0
-    # via
-    #   python-dateutil
-    #   volcengine-python-sdk
-smart-open==6.4.0
-    # via
-    #   spacy
-    #   weasel
 sniffio==1.3.1
     # via openai
-spacy==3.7.2
-    # via chat-resume-backend
-spacy-legacy==3.0.12
-    # via spacy
-spacy-loggers==1.0.5
-    # via spacy
 sqlalchemy==2.0.23
     # via
     #   alembic
     #   chat-resume-backend
-srsly==2.5.3
-    # via
-    #   confection
-    #   spacy
-    #   thinc
-    #   weasel
 sse-starlette==3.3.4
     # via mcp
 sseclient-py==1.9.0
@@ -296,19 +210,10 @@ starlette==1.11.2
     #   fastapi
     #   mcp
     #   sse-starlette
-thinc==8.2.4
-    # via spacy
 tqdm==4.67.3
     # via
     #   braintrust
     #   openai
-    #   spacy
-ty==0.0.31
-    # via chat-resume-backend
-typer==0.9.4
-    # via
-    #   spacy
-    #   weasel
 types-requests==2.33.0.20260518
     # via openai-agents
 typing-extensions==4.15.0
@@ -329,7 +234,6 @@ typing-extensions==4.15.0
     #   referencing
     #   sqlalchemy
     #   starlette
-    #   typer
     #   typing-inspection
 typing-inspection==0.4.2
     # via
@@ -341,24 +245,14 @@ urllib3==2.8.1
     # via
     #   requests
     #   types-requests
-    #   volcengine-python-sdk
 uvicorn==0.46.0
     # via
     #   chat-resume-backend
     #   mcp
 uvloop==0.22.1 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
     # via uvicorn
-volcengine-python-sdk==1.0.95
-    # via chat-resume-backend
-wasabi==1.1.3
-    # via
-    #   spacy
-    #   thinc
-    #   weasel
 watchfiles==1.1.1
     # via uvicorn
-weasel==0.3.4
-    # via spacy
 websockets==16.0
     # via
     #   chat-resume-backend

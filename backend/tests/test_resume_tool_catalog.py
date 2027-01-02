@@ -208,3 +208,20 @@ class ResumeToolCatalogTests(unittest.TestCase):
 
         self.assertTrue(result["result"]["success"])
         self.assertEqual([item["id"] for item in resume["skills"]], ["skill_web"])
+
+
+def test_resume_update_skills_schema_uses_provider_safe_field_name():
+    """update_skills 不应暴露 items 作为参数名，避免 provider 误判 schema。"""
+    from app.tools.resume.registry import RESUME_TOOLS_SCHEMA
+
+    schema = next(
+        item
+        for item in RESUME_TOOLS_SCHEMA
+        if item.get("function", {}).get("name") == "update_skills"
+    )
+    parameters = schema["function"]["parameters"]
+    properties = parameters["properties"]
+
+    assert "skills" in properties
+    assert "items" not in properties
+    assert "skills" in parameters["required"]

@@ -110,8 +110,12 @@ async def test_gateway_vision_and_review(monkeypatch):
 
     async def respond(self, request):
         """返回兼容的非流式消息。"""
-        seen.append(json.loads(request.content)["model"])
-        return httpx.Response(200, json={"choices": [{"message": {"content": "result"}}]})
+        payload = json.loads(request.content)
+        assert payload["stream"] is False
+        assert "tools" not in payload
+        seen.append(payload["model"])
+        parts = [{"type": "text", "text": "res"}, {"type": "text", "text": "ult"}]
+        return httpx.Response(200, json={"choices": [{"message": {"content": parts}}]})
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
     assert await JDOcrService().extract_text_from_image(b"test", "image/png") == "result"

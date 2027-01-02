@@ -58,11 +58,6 @@ class GoogleIdentity:
     name: str | None = None
     picture: str | None = None
 
-    @property
-    def can_use_for_login(self) -> bool:
-        """用于判断当前 OAuth 配置是否可用于登录。"""
-        return self.email_verified
-
 
 class GoogleOAuthAuthenticationError(Exception):
     def __init__(self, error_code: str):

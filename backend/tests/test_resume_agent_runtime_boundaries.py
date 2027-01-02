@@ -75,7 +75,6 @@ from app.agents.resume.observability import (  # noqa: E402
     bind_observability_state,
     reset_observability_state,
 )
-from app.runtime.openrouter_adapter import build_openrouter_config  # noqa: E402
 from app.runtime.openai_agents_adapter import (  # noqa: E402
     OpenAIAgentsStreamAdapter,
     build_openai_agents_loop_config,
@@ -91,10 +90,6 @@ from app.services.agent.resume_agent_stream_service import (  # noqa: E402
 )
 from app.services.agent.resume_agent_persistence import (  # noqa: E402
     ResumeAgentPersistence,
-)
-from app.agents.resume.session import (  # noqa: E402
-    ResumeAgentSession,
-    maybe_compact_resume_context,
 )
 from app.runtime.tool_confirmation import (  # noqa: E402
     ToolConfirmationPolicy,
@@ -1575,8 +1570,11 @@ def test_openai_agents_config_keeps_default_provider_label(monkeypatch: pytest.M
     monkeypatch.setattr(settings, "OPENAI_AGENTS_MODEL", "gpt-test")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "openai-key")
 
-    config = build_openai_agents_loop_config(ResumeAgent().definition)
+    agent = ResumeAgent()
+    config = build_openai_agents_loop_config(agent.definition)
 
+    assert config.temperature == agent.prompt_spec.model_defaults["temperature"]
+    assert config.max_tokens == agent.prompt_spec.model_defaults["max_tokens"]
     assert config.model.provider == "openai-agents"
     assert config.model.api == "responses"
     assert config.api_key == "openai-key"
@@ -2700,96 +2698,6 @@ async def test_resume_agent_loop_publishes_plan_before_mutation_tool():
     assert plan_index < tool_index
     assert "update_bullet" not in events[plan_index]["content"]
     assert events[tool_index]["call_id"] == "call_plan_1"
-
-
-def test_openrouter_adapter_preserves_business_model_defaults():
-    """用于验证 provider 配置从 runtime 中拆出且保留模型默认值。"""
-    agent = ResumeAgent()
-
-    config = build_openrouter_config(agent.definition)
-
-    assert config.model.provider == "openrouter"
-    assert config.model.api == "openai-compatible"
-    assert config.temperature == agent.prompt_spec.model_defaults["temperature"]
-    assert config.max_tokens == agent.prompt_spec.model_defaults["max_tokens"]
-
-
-def test_long_resume_context_compacts_with_jd_and_confirmed_changes():
-    """用于验证长简历上下文摘要保留 JD 和已确认改动。"""
-    resume = {
-        "job_application": {"jd_text": "需要 Python、Agent、性能优化"},
-        "projects": [
-            {
-                "id": "proj_1",
-                "name": "Chat Resume",
-                "overview": "负责 Agent 简历优化" * 300,
-                "highlights": [{"id": "hl_1", "text": "实现流式优化"}],
-            }
-        ],
-    }
-
-    compacted = maybe_compact_resume_context(
-        resume_content=resume,
-        confirmed_diff_items=[
-            {"before": "实现流式优化", "after": "实现低延迟流式优化", "reason": "突出性能"}
-        ],
-        conversation_history=[{"role": "user", "content": "优化项目"}],
-        threshold_chars=100,
-    )
-
-    assert compacted["summary_mode"] is True
-    assert "性能优化" in compacted["jd_text"]
-    assert "低延迟" in compacted["confirmed_changes"][0]
-    assert compacted["resume_snapshot"]["projects"][0]["id"] == "proj_1"
-
-
-def test_resume_agent_session_rebuilds_transcript_model_and_summary():
-    """用于验证业务版 ResumeAgentSession 可从事件重建下一轮上下文。"""
-    events = [
-        SimpleNamespace(
-            event_type="user_message",
-            payload={"content": "优化项目"},
-        ),
-        SimpleNamespace(
-            event_type="stream_event",
-            payload={
-                "event_type": "llm_request",
-                "model": "openrouter/test",
-                "tool_profile": "resume_edit",
-                "tool_names": ["update_bullet"],
-            },
-        ),
-        SimpleNamespace(
-            event_type="tool_call_previewed",
-            payload={"tool_call": {"id": "call_1"}},
-        ),
-        SimpleNamespace(
-            event_type="agent_response",
-            payload={"content": "已完成优化。"},
-        ),
-        SimpleNamespace(
-            event_type="stream_event",
-            payload={
-                "event_type": "llm_response",
-                "usage": {"input": 1, "output": 2, "total_tokens": 3},
-            },
-        ),
-    ]
-
-    session = ResumeAgentSession.from_events(
-        events,
-        resume_content={"projects": [{"id": "proj_1", "name": "Chat Resume"}]},
-    )
-
-    assert session.to_conversation_history() == [
-        {"role": "user", "content": "优化项目"},
-        {"role": "assistant", "content": "已完成优化。"},
-    ]
-    assert session.model_config is not None
-    assert session.model_config.tool_profile == "resume_edit"
-    assert session.pending_tool_call == {"id": "call_1"}
-    assert session.usage["total_tokens"] == 3
-    assert session.context_summary is not None
 
 
 @pytest.mark.asyncio
